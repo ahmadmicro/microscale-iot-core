@@ -20,8 +20,9 @@ gate:
 benchmark: TBD — confirm every scale against the inverter's own LCD at two operating points,
     not one (a factor-of-10 error hides at zero). Then measure PV and load power against a
     reference meter, and battery SoC against the BMS.
-adapter: adapters/inverter_bridge.py --profile litharv-4k2
-    (adapters/inverter_profiles/litharv-4k2.yaml — status: unverified)
+adapter: >-
+  adapters/inverter_bridge.py --profile litharv-4k2
+  (adapters/inverter_profiles/litharv-4k2.yaml — status is unverified)
 procurement: { supplier: Litharv Energy Nigeria (Ikeja, Lagos), landed_unit_cost: TBD,
                certification: TBD (SONCAP) }
 notes: |
