@@ -14,15 +14,15 @@ gate:
     1. Ask Litharv for the RS-485 communication protocol document (Ikeja; they are the
        manufacturer, and this is the fastest path by a wide margin).
     2. Identify the Wi-Fi/GPRS stick — it usually names the OEM platform outright.
-    3. python -m adapters.inverter_bridge --probe --serial /dev/ttyUSB0
+    3. python -m adapters.profile_bridge --probe --serial /dev/ttyUSB0
        (read-only; tries QPI/QID/QMOD and the protocol-18 ^P00 form)
     4. If no PIP response: Modbus sweep, slave 1, 9600/4800/19200 8N1, holding registers 0-200.
 benchmark: TBD — confirm every scale against the inverter's own LCD at two operating points,
     not one (a factor-of-10 error hides at zero). Then measure PV and load power against a
     reference meter, and battery SoC against the BMS.
 adapter: >-
-  adapters/inverter_bridge.py --profile litharv-4k2
-  (adapters/inverter_profiles/litharv-4k2.yaml — status is unverified)
+  adapters/profile_bridge.py --profile litharv-4k2
+  (adapters/profiles/litharv-4k2.yaml — status is unverified)
 procurement: { supplier: Litharv Energy Nigeria (Ikeja, Lagos), landed_unit_cost: TBD,
                certification: TBD (SONCAP) }
 notes: |

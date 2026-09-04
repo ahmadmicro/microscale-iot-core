@@ -6,10 +6,11 @@
 # nothing. Write a real vendor profile from the manufacturer's document or a bench sweep, and
 # deposit a catalog entry alongside it.
 #
-# This file is exercised by tests/test_inverter_bridge.py against a simulated Modbus server, so
+# This file is exercised by tests/test_profile_bridge.py against a simulated Modbus server, so
 # the transport, scaling, enum mapping and setpoint read-back are all covered without hardware.
 
 model: reference.modbus-hybrid
+device_class: inverter
 transport: modbus-rtu
 status: reference        # neither verified nor a hypothesis — a fixture
 

@@ -1,0 +1,30 @@
+# CANDIDATE — gate PASSES stock via the console port; column layout bench-check pending.
+model: pylontech.console       # Pylontech US-series lithium (and Dyness + compatible clones)
+aliases: [dyness.console, pylontech.us2000, pylontech.us3000c]
+class: Cat3                    # site storage
+interface: serial              # RS-232 console port, 115200 8N1, `pwr` text table
+metrics: [battery.soc, battery.voltage, battery.current, battery.temperature,
+          battery.cell_imbalance, battery.state]
+gate:
+  stock: >-
+    PASS — the console port reports without any vendor software, and it is READ-ONLY; there is
+    no command there that can change a battery setting. It is also independent of the inverter
+    link, so reading costs nothing operationally.
+benchmark: TBD — check the header row of `pwr` against the shipped column indices on first
+    connection (column order has shifted between firmware generations), then compare reported
+    SoC against a measured full-discharge.
+adapter: >-
+  adapters/profile_bridge.py --profile pylontech-console
+  (adapters/profiles/pylontech-console.yaml — status is unverified)
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - PORT EXCLUSIVITY: a pack wired to A/CAN for the inverter will NOT answer on B/RS485. The
+    console port is separate and stays available — which is the whole reason this profile
+    uses it rather than the RS485 port.
+  - RS-232 LEVELS, NOT TTL. Needs a MAX3232-class transceiver between pack and gateway.
+  - Dyness and several clones answer the same protocol; treat this as a family profile.
+  - Multi-pack banks return one row per pack. Publish per-pack readings on channels — a
+    bank-level SoC that hides one failing pack is exactly the number that makes an
+    eight-hour runtime promise wrong.
+  - battery.soh is NOT reported by the console. Deriving it from cycle count would be a guess
+    presented as a measurement, so it is deliberately absent.

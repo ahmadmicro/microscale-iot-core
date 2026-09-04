@@ -1,0 +1,74 @@
+# SRNE MPPT solar charge controller (ML/MC/XY series and the controller half of the SRNE
+# hybrid inverters, which share this register block).
+#
+# This is the only profile in the directory whose numbers come from a MANUFACTURER document
+# rather than a community map, so it is the most trustworthy of the unverified set — but it
+# has still not been read against hardware, which is what `verified` would mean.
+
+model: srne.mppt
+device_class: controller
+transport: modbus-rtu
+status: unverified
+provenance: >-
+  SRNE_MODBUS Protocol specification V1.7, published by SRNE Solar Co., Ltd
+  (solar-thailand.co.th/pdf/SRNE-MODBUS.pdf), section "Controller dynamic information".
+  Register addresses, scaling and worked examples taken verbatim from the vendor's own table.
+  Serial parameters from section 2: 9600 baud, 8 data bits, no parity, FC03 to read.
+
+connection:
+  unit: 1
+  baudrate: 9600
+  parity: N
+  stopbits: 1
+  write_settle_s: 0.3
+
+read:
+  # ── battery (vendor table, 0100H onward) ────────────────────────────────────
+  - { metric: battery.soc,     register: 0x0100, type: uint16, source: battery }
+  - { metric: battery.voltage, register: 0x0101, type: uint16, scale: 0.1,  source: battery }
+  - { metric: battery.current, register: 0x0102, type: uint16, scale: 0.01, source: battery }
+
+  # 0103H packs BOTH temperatures into one register: high byte is the controller, low byte
+  # the battery. In each byte b7 is a sign flag and b0-b6 the magnitude — not two's
+  # complement, which is why this needs its own decoding rather than an int8.
+  - { metric: inverter.temperature,    register: 0x0103, type: uint16, byte: high, sign_bit_7: true }
+  - { metric: battery.temperature,     register: 0x0103, type: uint16, byte: low,  sign_bit_7: true, source: battery }
+
+  # ── DC load side ────────────────────────────────────────────────────────────
+  - { metric: electrical.voltage,      channel: load, register: 0x0104, type: uint16, scale: 0.1 }
+  - { metric: electrical.current,      channel: load, register: 0x0105, type: uint16, scale: 0.01 }
+  - { metric: electrical.active_power, channel: load, register: 0x0106, type: uint16 }
+
+  # ── solar input ─────────────────────────────────────────────────────────────
+  - { metric: pv.voltage, channel: mppt-1, register: 0x0107, type: uint16, scale: 0.1,  source: solar }
+  - { metric: pv.current, channel: mppt-1, register: 0x0108, type: uint16, scale: 0.01, source: solar }
+  - { metric: pv.power,   channel: mppt-1, register: 0x0109, type: uint16, source: solar }
+
+  # ── DC load switch, readable and writable ───────────────────────────────────
+  - { metric: device.relay, channel: load, register: 0x010A, type: uint16, map: load_switch }
+
+write:
+  # 010AH is documented R/W with exactly two values, and it is a load switch rather than a
+  # calibration or protection setting — the safest possible first write on this controller.
+  - { metric: device.relay, channel: load, register: 0x010A, type: uint16, map: load_switch }
+
+maps:
+  load_switch:
+    "off": 0
+    "on": 1
+
+notes: |
+  Scope: this is the CHARGE CONTROLLER register block. SRNE's hybrid inverters (HF series)
+  expose it plus an AC/inverter block that this profile does not cover — the vendor publishes
+  that separately and V1.7 does not contain it. On an HF unit, connect to the RJ45 marked
+  WIFI (RS-485 on pins 7 and 8), not the one marked BMS.
+
+  battery.current at 0102H is CHARGING current, unsigned — the vendor block has no signed
+  battery current, so a discharging controller reports 0 here rather than a negative number.
+  Do not use this profile as the source of truth for battery flow direction on a system that
+  discharges; read that from the BMS or the inverter block.
+
+  Not mapped: the daily min/max/amp-hour statistics at 010BH-0114H and the historical block
+  at 0115H onward. They are real and documented, but they are the controller's own rollups —
+  the historian computes better ones from the raw series, and duplicating them invites two
+  disagreeing answers to the same question.

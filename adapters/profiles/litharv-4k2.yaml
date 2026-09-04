@@ -16,7 +16,7 @@
 #   2. Identify the Wi-Fi/GPRS dongle (Solarman LSW-3, Shine, ...) — the stick usually names
 #      the OEM platform outright.
 #   3. Probe the port. Voltronic first, because it self-identifies:
-#         python -m adapters.inverter_bridge --probe --serial /dev/ttyUSB0
+#         python -m adapters.profile_bridge --probe --serial /dev/ttyUSB0
 #      QPI returns the protocol id, QID the serial number. A protocol-18 unit answers the
 #      "^P005QPI" form instead of "QPI" — the probe tries both.
 #   4. If nothing answers, sweep Modbus: slave 1, 9600/4800/19200 8N1, holding registers 0-200,
@@ -27,8 +27,14 @@
 # map you discovered by probing.
 
 model: litharv.4k2-24
+device_class: inverter
 transport: voltronic-pip
 status: unverified
+provenance: >-
+  NONE from the vendor — Litharv publishes no register map. The field layout is the standard
+  Voltronic/PIP one (see adapters/profiles/voltronic-axpert.yaml), applied here as a working
+  HYPOTHESIS on the strength of the unit's signature matching that OEM platform. Every value
+  is provisional until the bench procedure at the top of this file has been run.
 
 connection:
   baudrate: 2400          # the PIP family default; some later units are 9600

@@ -1,30 +1,33 @@
 """
-Inverter profile facade — ONE adapter, many inverters, each a YAML file.
+Device profile facade — ONE adapter, many inverters and batteries, each a YAML file.
 
-A hybrid inverter is the single most valuable device on an energy site: it reports PV, battery,
-grid and load in one place, and it holds the setpoints (grid-charge, charge current, output
-priority) that are the highest-leverage actuators in the house. It is also the least
-standardised — every vendor has its own register map, and several sell the same OEM platform
-under different names.
+The generation and storage half of an energy site is where the valuable data lives and where
+the standards run out. A hybrid inverter reports PV, battery, grid and load in one place and
+holds the setpoints that are the highest-leverage actuators in a building; a battery BMS holds
+the only honest answer to "how much is left". Neither has a standard register map — every
+vendor has its own, several sell the same OEM platform under different names, and addresses
+move between firmware families of the SAME vendor.
 
-So this is deliberately NOT a typed adapter per inverter. It is the path-B pattern the repo
-already uses for Tasmota and Zigbee2MQTT, applied to inverters: one facade, one profile file
-per family, and the next inverter is a file rather than a module.
+So this is deliberately NOT a typed adapter per device. It is the path-B pattern the repo
+already uses for Tasmota and Zigbee2MQTT: one facade, one profile file per family, and the
+next device is a file rather than a module.
 
-    python -m adapters.inverter_bridge --profile deye-sg04lp1 --serial /dev/ttyUSB0 \
+    python -m adapters.profile_bridge --profile deye-sg04lp1 --serial /dev/ttyUSB0 \
         --site habeeb-lagos --device inverter-01
 
-Two transports cover most of the market:
+Four transports cover most of this market:
 
-    modbus-rtu     Deye, Sunsynk, SRNE, Growatt, most Chinese hybrids (also modbus-tcp
-                   through an RS-485-to-Ethernet gateway)
-    voltronic-pip  the Axpert/PIP text protocol ("QPIGS", or "^P00…" on protocol 18) —
-                   Voltronic and the long tail of brands that rebadge it
+    modbus-rtu / -tcp  Deye, Sunsynk, SRNE, Growatt, most Chinese hybrids (tcp is the same
+                       map through an RS-485-to-Ethernet gateway)
+    voltronic-pip      the Axpert/PIP text protocol ("QPIGS", or "^P00…" on protocol 18) —
+                       Voltronic and the long tail of brands that rebadge it
+    pylontech-console  the `pwr` console table — Pylontech, Dyness and their clones
 
 Whatever the transport, a profile MUST produce the same canonical metrics, so the rest of the
-stack never learns which inverter is installed. That obligation is enforced at load time:
-unknown metrics, non-writable write targets and enum values outside the registry are load
-errors, not runtime surprises.
+stack never learns what is installed. That obligation is enforced at load time: unknown
+metrics, non-writable write targets, enum values outside the registry and — because a register
+map you cannot re-check is a liability — a missing `provenance` are all load errors, not
+runtime surprises.
 """
 from __future__ import annotations
 
@@ -38,8 +41,12 @@ import yaml
 from . import schema
 from .adapter import Adapter, CommandRefused, Command, Point
 
-PROFILE_DIR = Path(__file__).resolve().parents[2] / "adapters" / "inverter_profiles"
-TRANSPORTS = ("modbus-rtu", "modbus-tcp", "voltronic-pip")
+PROFILE_DIR = Path(__file__).resolve().parents[2] / "adapters" / "profiles"
+TRANSPORTS = ("modbus-rtu", "modbus-tcp", "voltronic-pip", "pylontech-console")
+# device_class -> the descriptor `role` a profiled device declares
+DEVICE_CLASSES = {"inverter": "source", "battery": "storage",
+                  "controller": "source", "meter": "meter"}
+STATUSES = ("verified", "unverified", "reference")
 
 
 class ProfileError(ValueError):
@@ -54,6 +61,7 @@ class ReadSpec:
     channel: str = "main"
     source: str | None = None
     scale: float = 1.0
+    offset: float = 0.0                     # canonical = raw * scale + offset
     map: dict[Any, str] | None = None       # raw -> canonical (enum points)
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -68,10 +76,12 @@ class WriteSpec:
 
 
 @dataclass
-class InverterProfile:
+class DeviceProfile:
     model: str
     transport: str
+    device_class: str = "inverter"
     status: str = "unverified"
+    provenance: str = ""
     connection: dict[str, Any] = field(default_factory=dict)
     reads: list[ReadSpec] = field(default_factory=list)
     writes: list[WriteSpec] = field(default_factory=list)
@@ -81,17 +91,21 @@ class InverterProfile:
     def verified(self) -> bool:
         return self.status == "verified"
 
+    @property
+    def role(self) -> str:
+        return DEVICE_CLASSES[self.device_class]
+
     @classmethod
-    def load(cls, name_or_path: str | Path) -> InverterProfile:
+    def load(cls, name_or_path: str | Path) -> DeviceProfile:
         path = Path(name_or_path)
         if not path.exists():
             path = PROFILE_DIR / f"{name_or_path}.yaml"
         if not path.exists():
-            raise ProfileError(f"no inverter profile {name_or_path!r} (looked in {PROFILE_DIR})")
+            raise ProfileError(f"no device profile {name_or_path!r} (looked in {PROFILE_DIR})")
         return cls.parse(yaml.safe_load(path.read_text()), origin=path.name)
 
     @classmethod
-    def parse(cls, doc: dict[str, Any], *, origin: str = "<dict>") -> InverterProfile:
+    def parse(cls, doc: dict[str, Any], *, origin: str = "<dict>") -> DeviceProfile:
         def fail(msg: str) -> None:
             raise ProfileError(f"{origin}: {msg}")
 
@@ -101,6 +115,18 @@ class InverterProfile:
         transport = doc["transport"]
         if transport not in TRANSPORTS:
             fail(f"unknown transport {transport!r} (expected one of {list(TRANSPORTS)})")
+        device_class = doc.get("device_class", "inverter")
+        if device_class not in DEVICE_CLASSES:
+            fail(f"unknown device_class {device_class!r} "
+                 f"(expected one of {sorted(DEVICE_CLASSES)})")
+        status = doc.get("status", "unverified")
+        if status not in STATUSES:
+            fail(f"unknown status {status!r} (expected one of {list(STATUSES)})")
+        # Where a register map came from is part of the map. A profile whose provenance is
+        # unrecorded cannot be re-checked when a vendor changes firmware, and cannot be
+        # trusted by anyone who did not write it.
+        if status != "reference" and not doc.get("provenance"):
+            fail("missing `provenance` — say where this register map came from")
 
         # Named enum maps are declared ONCE and referenced by both read and write, so a
         # read-back can never disagree with what a write meant.
@@ -134,12 +160,16 @@ class InverterProfile:
             source = row.get("source")
             if source is not None and source not in schema._VALID_SOURCE:
                 fail(f"{metric}: invalid source {source!r}")
+            byte = row.get("byte")
+            if byte is not None and byte not in ("high", "low"):
+                fail(f"{metric}: byte must be 'high' or 'low', got {byte!r}")
             reads.append(ReadSpec(
                 metric=metric, channel=channel, source=source,
                 scale=float(row.get("scale", 1)),
+                offset=float(row.get("offset", 0)),
                 map=resolve(row, metric, forward=False),
                 extra={k: v for k, v in row.items()
-                       if k not in ("metric", "channel", "source", "scale", "map")},
+                       if k not in ("metric", "channel", "source", "scale", "offset", "map")},
             ))
 
         writes: list[WriteSpec] = []
@@ -158,8 +188,8 @@ class InverterProfile:
             ))
 
         profile = cls(
-            model=doc["model"], transport=transport,
-            status=doc.get("status", "unverified"),
+            model=doc["model"], transport=transport, device_class=device_class,
+            status=status, provenance=doc.get("provenance", ""),
             connection=doc.get("connection") or {},
             reads=reads, writes=writes, notes=doc.get("notes", ""),
         )
@@ -172,13 +202,19 @@ class InverterProfile:
             for spec in (*self.reads, *self.writes):
                 if "register" not in spec.extra:
                     fail(f"{spec.metric}: modbus profiles need a `register`")
-        else:  # voltronic-pip
+        elif self.transport == "voltronic-pip":
             for spec in self.reads:
                 if "command" not in spec.extra or "index" not in spec.extra:
                     fail(f"{spec.metric}: voltronic reads need `command` and `index`")
             for spec in self.writes:
                 if "command" not in spec.extra:
                     fail(f"{spec.metric}: voltronic writes need a `command` template")
+        else:  # pylontech-console
+            for spec in self.reads:
+                if "index" not in spec.extra:
+                    fail(f"{spec.metric}: console reads need a column `index`")
+            if self.writes:
+                fail("the pylontech console is read-only; remove the `write` block")
 
 
 # ── transports ────────────────────────────────────────────────────────────────
@@ -186,7 +222,7 @@ class InverterProfile:
 class ModbusTransport:
     """Holding registers over RTU (serial) or TCP (an RS-485-to-Ethernet gateway)."""
 
-    def __init__(self, profile: InverterProfile, *, serial_port: str | None = None,
+    def __init__(self, profile: DeviceProfile, *, serial_port: str | None = None,
                  tcp: str | None = None, unit: int | None = None):
         from .modbus import decode, encode, word_count
         self._decode, self._encode, self._words = decode, encode, word_count
@@ -214,7 +250,21 @@ class ModbusTransport:
                 address=spec.extra["register"], count=self._words(vtype), slave=self.unit)
             if rr.isError():
                 continue
-            out[(spec.metric, spec.channel)] = self._decode(rr.registers, vtype)
+            raw = self._decode(rr.registers, vtype)
+            # Real vendor maps pack several values into one register. Two forms cover
+            # nearly all of it: a flag bit inside a word of flags, and two 8-bit values
+            # (typically a pair of temperatures) sharing one 16-bit register.
+            byte = spec.extra.get("byte")
+            if byte is not None:
+                word = rr.registers[0]
+                raw = (word >> 8) & 0xFF if byte == "high" else word & 0xFF
+                if spec.extra.get("sign_bit_7"):
+                    # b7 is a sign flag, b0-b6 the magnitude (the SRNE temperature form)
+                    raw = -(raw & 0x7F) if raw & 0x80 else raw & 0x7F
+            mask = spec.extra.get("bitmask")
+            if mask is not None:
+                raw = (int(raw) & int(mask)) and 1 or 0
+            out[(spec.metric, spec.channel)] = raw
         return out
 
     def write(self, spec: WriteSpec, raw: Any) -> None:
@@ -233,7 +283,7 @@ class VoltronicTransport:
     `(<space-separated fields><CRC><CR>`. One serial round-trip per command, so a profile
     groups its fields by command and each command is issued once per poll."""
 
-    def __init__(self, profile: InverterProfile, *, serial_port: str, **_: Any):
+    def __init__(self, profile: DeviceProfile, *, serial_port: str, **_: Any):
         import serial
         conn = profile.connection
         self._port = serial.Serial(
@@ -306,9 +356,89 @@ class VoltronicTransport:
             raise CommandRefused("device_error")
 
 
+class PylontechConsoleTransport:
+    """The Pylontech `pwr` console — the dominant lithium-storage protocol in this market,
+    and the one Dyness and several clones answer to as well.
+
+    The battery's CONSOLE port (not the inverter A/CAN or B/RS485 port) speaks RS-232 at
+    115200 and answers `pwr` with a human-readable table, one row per pack. That makes it
+    read-only and trivially safe: there is no command here that can change a battery setting.
+
+    Note the port exclusivity: a Pylontech wired to A/CAN for the inverter will not answer on
+    B/RS485. The console port is separate and stays available, which is exactly why this
+    transport uses it. RS-232 levels are not TTL — a MAX3232-class transceiver is required.
+    """
+
+    PROMPT = b"pylon>"
+
+    def __init__(self, profile: DeviceProfile, *, serial_port: str, **_: Any):
+        import serial
+        conn = profile.connection
+        self._port = serial.Serial(
+            port=serial_port, baudrate=int(conn.get("baudrate", 115200)),
+            bytesize=8, parity="N", stopbits=1,
+            timeout=float(conn.get("timeout", 2.0)))
+
+    def connect(self) -> bool:
+        return bool(self._port.is_open or self._port.open() or True)
+
+    def query(self, cmd: str = "pwr") -> list[list[str]]:
+        """Return the table's data rows as token lists, header and chrome removed."""
+        self._port.reset_input_buffer()
+        self._port.write(cmd.encode("ascii") + b"\r")
+        raw = self._port.read_until(self.PROMPT).decode("ascii", errors="replace")
+        rows: list[list[str]] = []
+        for line in raw.splitlines():
+            tokens = line.split()
+            # a data row starts with the pack index; everything else is header,
+            # echo, the @/$$ markers, or the completion message
+            if tokens and tokens[0].isdigit():
+                rows.append(tokens)
+        return rows
+
+    def read_all(self, reads: list[ReadSpec]) -> dict[tuple[str, str], Any]:
+        rows = self.query()
+        if not rows:
+            return {}
+        by_pack = {int(r[0]): r for r in rows}
+
+        out: dict[tuple[str, str], Any] = {}
+        for spec in reads:
+            row = by_pack.get(int(spec.extra.get("pack", 1)))
+            if row is None:
+                continue
+            index = spec.extra["index"]
+            if index >= len(row):
+                continue
+            token = row[index]
+            if spec.map is not None:
+                out[(spec.metric, spec.channel)] = token
+                continue
+            try:
+                value = float(token.rstrip("%"))       # Coulomb reports as "93%"
+                minus = spec.extra.get("minus_index")
+                if minus is not None and minus < len(row):
+                    value -= float(row[minus].rstrip("%"))
+            except ValueError:
+                continue
+            out[(spec.metric, spec.channel)] = value
+        return out
+
+    def write(self, spec: WriteSpec, raw: Any) -> None:
+        raise CommandRefused("not_writable")
+
+
+TRANSPORT_CLASSES = {
+    "modbus-rtu": ModbusTransport,
+    "modbus-tcp": ModbusTransport,
+    "voltronic-pip": VoltronicTransport,
+    "pylontech-console": PylontechConsoleTransport,
+}
+
+
 # ── the adapter ───────────────────────────────────────────────────────────────
 
-class InverterAdapter(Adapter):
+class ProfileAdapter(Adapter):
     """Publishes a profile's reads as canonical points and its writes as commands.
 
     Reads and writes are validated against the registry when the profile loads, so by the
@@ -317,14 +447,14 @@ class InverterAdapter(Adapter):
     state published is CONFIRMED rather than assumed.
     """
 
-    role = "source"
     poll_interval = 5.0
 
-    def __init__(self, profile: InverterProfile, *, serial_port: str | None = None,
+    def __init__(self, profile: DeviceProfile, *, serial_port: str | None = None,
                  tcp: str | None = None, unit: int | None = None,
                  transport: Any = None, **kw: Any):
         self.profile = profile
         self.model = profile.model
+        self.role = profile.role                        # source for an inverter, storage for a bank
         self.points = [Point(metric=s.metric, channel=s.channel, source=s.source)
                        for s in profile.reads]
         self.commands = [Command(metric=s.metric, channel=s.channel) for s in profile.writes]
@@ -332,10 +462,9 @@ class InverterAdapter(Adapter):
         super().__init__(**kw)
         if transport is not None:                       # injected in tests
             self._t = transport
-        elif profile.transport.startswith("modbus"):
-            self._t = ModbusTransport(profile, serial_port=serial_port, tcp=tcp, unit=unit)
         else:
-            self._t = VoltronicTransport(profile, serial_port=serial_port)
+            self._t = TRANSPORT_CLASSES[profile.transport](
+                profile, serial_port=serial_port, tcp=tcp, unit=unit)
 
     def _descriptor(self) -> dict[str, Any]:
         desc = super()._descriptor()
@@ -374,7 +503,7 @@ class InverterAdapter(Adapter):
     def _to_canonical(cls, spec: ReadSpec, value: Any) -> Any:
         if spec.map is not None:
             return cls._map_lookup(spec.map, value)
-        scaled = value * spec.scale
+        scaled = value * spec.scale + spec.offset
         if schema.canonical_unit(spec.metric) == "bool":
             return bool(scaled)
         return scaled

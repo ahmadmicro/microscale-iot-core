@@ -20,12 +20,13 @@ from pymodbus.server import StartTcpServer  # noqa: E402
 
 from conftest import wait_for  # noqa: E402
 from iotcore import schema  # noqa: E402
-from iotcore.inverter import InverterAdapter, InverterProfile, VoltronicTransport  # noqa: E402
+from iotcore import CommandRefused  # noqa: E402
+from iotcore.profile import DeviceProfile, ProfileAdapter, VoltronicTransport  # noqa: E402
 
 SITE = "t-inv"
 BASE = f"ms/{SITE}/inv-t1"
 
-# register -> value, matching adapters/inverter_profiles/modbus-reference.yaml
+# register -> value, matching adapters/profiles/modbus-reference.yaml
 REGISTERS = {
     10: 3120, 11: 82, 12: 2558,          # mppt-1: 312.0 V, 8.2 A, 2558 W
     13: 2980, 14: 71, 15: 2115,          # mppt-2
@@ -108,9 +109,9 @@ def writable_inverter():
 
 
 def _adapter(modbus_port, device="inv-t1"):
-    profile = InverterProfile.load("modbus-reference")
-    InverterAdapter.poll_interval = 1.0
-    return InverterAdapter(profile, tcp=f"localhost:{modbus_port}",
+    profile = DeviceProfile.load("modbus-reference")
+    ProfileAdapter.poll_interval = 1.0
+    return ProfileAdapter(profile, tcp=f"localhost:{modbus_port}",
                            site=SITE, device_id=device)
 
 
@@ -265,7 +266,7 @@ def test_voltronic_crc_matches_the_published_vectors():
 
 
 def test_voltronic_profile_decodes_a_real_qpigs_frame(pip_inverter):
-    profile = InverterProfile.load("litharv-4k2")
+    profile = DeviceProfile.load("litharv-4k2")
     transport = VoltronicTransport(profile, serial_port=pip_inverter.name)
     readings = transport.read_all(profile.reads)
     approx = pytest.approx
@@ -284,8 +285,8 @@ def test_voltronic_profile_decodes_a_real_qpigs_frame(pip_inverter):
 
 
 def test_voltronic_readings_map_to_canonical_enum_values(pip_inverter):
-    profile = InverterProfile.load("litharv-4k2")
-    adapter = InverterAdapter(profile, transport=VoltronicTransport(
+    profile = DeviceProfile.load("litharv-4k2")
+    adapter = ProfileAdapter(profile, transport=VoltronicTransport(
         profile, serial_port=pip_inverter.name), site=SITE, device_id="pip-1")
     readings = adapter.read()
 
@@ -297,9 +298,116 @@ def test_voltronic_readings_map_to_canonical_enum_values(pip_inverter):
 def test_voltronic_short_response_loses_points_not_the_device(pip_inverter):
     """Field counts vary between protocol revisions; a truncated frame must not fail the poll."""
     pip_inverter.RESPONSES = {**pip_inverter.RESPONSES, "QPIGS": "230.1 49.9 229.8"}
-    profile = InverterProfile.load("litharv-4k2")
+    profile = DeviceProfile.load("litharv-4k2")
     readings = VoltronicTransport(profile, serial_port=pip_inverter.name).read_all(profile.reads)
 
     assert ("battery.soc", "main") not in readings          # past the end of the short frame
     assert readings[("electrical.voltage", "grid")] == pytest.approx(230.1, abs=0.01)
     assert readings[("inverter.state", "main")] == "B"      # a different command, unaffected
+
+
+# ---- pylontech console transport, against a fake battery on a pty ----
+
+PWR_TABLE = """pwr
+@
+Power Volt   Curr   Tempr  Tlow   Thigh  Vlow   Vhigh  Base.St  Volt.St  Curr.St  Temp.St  Coulomb
+1     49735  -1440  22000  20000  21000  3315   3348   Dischg   Normal   Normal   Normal   93%
+2     49702  -1390  21800  20100  21200  3312   3339   Dischg   Normal   Normal   Normal   91%
+Command completed successfully
+$$
+pylon>"""
+
+
+class FakePylontech:
+    """Answers `pwr` on a pty with the console's text table."""
+
+    def __init__(self, table=PWR_TABLE):
+        import os
+        self.table = table
+        self.master, self.slave = os.openpty()
+        self.name = os.ttyname(self.slave)
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        import os
+        buf = b""
+        while True:
+            try:
+                buf += os.read(self.master, 256)
+            except OSError:
+                return
+            while b"\r" in buf:
+                _cmd, _, buf = buf.partition(b"\r")
+                os.write(self.master, self.table.encode("ascii"))
+
+
+@pytest.fixture
+def pylontech():
+    return FakePylontech()
+
+
+def test_pylontech_console_decodes_the_pwr_table(pylontech):
+    from iotcore.profile import PylontechConsoleTransport
+
+    profile = DeviceProfile.load("pylontech-console")
+    adapter = ProfileAdapter(profile, transport=PylontechConsoleTransport(
+        profile, serial_port=pylontech.name), site=SITE, device_id="bat-1")
+    readings = adapter.read()
+    approx = pytest.approx
+
+    # the console reports milli-units; canonical wants V, A, degC
+    assert readings[("battery.voltage", "main")] == approx(49.735, abs=0.001)
+    assert readings[("battery.temperature", "main")] == approx(22.0, abs=0.01)
+    assert readings[("battery.soc", "main")] == 93          # "93%" strips its sign
+    # negative current is discharging, which is already the canonical convention
+    assert readings[("battery.current", "main")] == approx(-1.44, abs=0.001)
+    # cell spread: Vhigh - Vlow, the number that shows a pack ageing unevenly
+    assert readings[("battery.cell_imbalance", "main")] == approx(0.033, abs=0.001)
+    assert readings[("battery.state", "main")] == "discharging"
+
+
+def test_pylontech_battery_declares_itself_as_storage(broker, observer, pylontech):
+    """A bank publishing itself as a source would land in the wrong half of every energy
+    rollup the historian computes."""
+    from iotcore.profile import PylontechConsoleTransport
+
+    obs = observer(f"ms/{SITE}/#")
+    profile = DeviceProfile.load("pylontech-console")
+    ProfileAdapter.poll_interval = 1.0
+    adapter = ProfileAdapter(profile, transport=PylontechConsoleTransport(
+        profile, serial_port=pylontech.name), site=SITE, device_id="bat-2")
+    threading.Thread(target=adapter.run, daemon=True).start()
+
+    assert wait_for(lambda: obs.env(f"ms/{SITE}/bat-2/main/battery.soc"), timeout=10)
+    assert json.loads(obs.seen[f"ms/{SITE}/bat-2/$meta"])["role"] == "storage"
+    assert obs.env(f"ms/{SITE}/bat-2/main/battery.soc")["src"] == "battery"
+
+
+def test_pylontech_multi_pack_reads_the_selected_row(pylontech):
+    """A bank-level SoC that hides one failing pack is exactly the number that makes an
+    eight-hour promise wrong, so per-pack rows must be addressable."""
+    from iotcore.profile import PylontechConsoleTransport
+
+    profile = DeviceProfile.parse({
+        "model": "t.bank", "transport": "pylontech-console", "device_class": "battery",
+        "provenance": "a test fixture, deliberately not a real register map",
+        "read": [
+            {"metric": "battery.soc", "channel": "pack-1", "index": 12, "pack": 1},
+            {"metric": "battery.soc", "channel": "pack-2", "index": 12, "pack": 2},
+        ]})
+    readings = PylontechConsoleTransport(
+        profile, serial_port=pylontech.name).read_all(profile.reads)
+
+    assert readings[("battery.soc", "pack-1")] == 93
+    assert readings[("battery.soc", "pack-2")] == 91
+
+
+def test_pylontech_console_is_read_only():
+    """There is no command on this port that can change a battery setting, and the adapter
+    must refuse rather than pretend."""
+    from iotcore.profile import PylontechConsoleTransport, WriteSpec
+
+    profile = DeviceProfile.load("pylontech-console")
+    transport = PylontechConsoleTransport.__new__(PylontechConsoleTransport)
+    with pytest.raises(CommandRefused):
+        transport.write(WriteSpec(metric="battery.soc_floor"), 30)

@@ -1,0 +1,90 @@
+# Voltronic Axpert / PIP family — the generic profile for the whole rebadge tree.
+#
+# One OEM platform is sold across this market under many names: Axpert, MPPSolar, PIP, Mecer,
+# Effekta, Easun, Voltacon, MUST (some models), SKYMAX, and a long tail of local brands. They
+# share the same serial text protocol, so one profile serves all of them. Start here for any
+# off-grid or hybrid inverter of unknown make: if `--probe` gets an answer, this is the family.
+#
+# STATUS: unverified — the FAMILY protocol is well documented and stable; a specific UNIT is
+# not, until read against its own display. Field counts vary by protocol revision.
+
+model: voltronic.axpert
+device_class: inverter
+transport: voltronic-pip
+status: unverified
+provenance: >-
+  The published Voltronic RS-232 protocol documents (Axpert KS/MKS/V and MAX communication
+  protocol PDFs) and the community implementations that agree on them
+  (github.com/ardupic/voltronic-inverter-communication-protocols). Standard QPIGS/QPIRI/QMOD
+  field ordering; not read against a specific unit.
+
+connection:
+  baudrate: 2400          # family default; later units ship 9600
+  timeout: 2.0
+  write_settle_s: 0.5
+
+maps:
+  mode:
+    "off": D              # shutdown
+    standby: S
+    grid: L               # line mode — running from mains
+    inverting: B          # battery mode
+    fault: F
+  output_priority:
+    grid: 0               # POP00 — utility first
+    solar: 1              # POP01 — solar first
+    solar_battery: 2      # POP02 — SBU
+  charge_priority:
+    grid: 0               # PCP00 — utility first
+    "none": 1             # PCP01 — solar first, utility only when solar is absent
+    solar_grid: 2         # PCP02 — solar and utility
+    solar: 3              # PCP03 — solar only
+
+read:
+  # ── QPIGS: general status ───────────────────────────────────────────────────
+  - { metric: electrical.voltage,        channel: grid, command: QPIGS, index: 0, source: grid }
+  - { metric: electrical.frequency,      channel: grid, command: QPIGS, index: 1, source: grid }
+  - { metric: electrical.voltage,        channel: load, command: QPIGS, index: 2 }
+  - { metric: electrical.frequency,      channel: load, command: QPIGS, index: 3 }
+  - { metric: electrical.apparent_power, channel: load, command: QPIGS, index: 4 }
+  - { metric: electrical.active_power,   channel: load, command: QPIGS, index: 5 }
+  - { metric: battery.voltage,           command: QPIGS, index: 8,  source: battery }
+  # field 9 is charge current and field 15 discharge current, both positive; canonical
+  # battery.current is one signed number, positive = charging
+  - { metric: battery.current,           command: QPIGS, index: 9, minus_index: 15, source: battery }
+  - { metric: battery.soc,               command: QPIGS, index: 10, source: battery }
+  - { metric: inverter.temperature,      command: QPIGS, index: 11 }
+  - { metric: pv.current,                channel: mppt-1, command: QPIGS, index: 12, source: solar }
+  - { metric: pv.voltage,                channel: mppt-1, command: QPIGS, index: 13, source: solar }
+  - { metric: pv.power,                  channel: mppt-1, command: QPIGS, index: 19, source: solar }
+
+  # ── QMOD: one letter of device mode ─────────────────────────────────────────
+  - { metric: inverter.state, command: QMOD, index: 0, map: mode }
+
+  # ── QPIRI: ratings and current setpoints — what a write reads back from ─────
+  - { metric: battery.charge_current_limit, command: QPIRI, index: 14 }
+  - { metric: inverter.output_priority,     command: QPIRI, index: 16, map: output_priority }
+  - { metric: inverter.charge_priority,     command: QPIRI, index: 17, map: charge_priority }
+
+write:
+  # The PIP command set is documented and stable across the family, so these are enabled —
+  # but every one of them changes how the inverter behaves, so confirm on the unit's own
+  # panel the first time each is used.
+  - { metric: inverter.output_priority, command: "POP{raw:02d}", map: output_priority }
+  - { metric: inverter.charge_priority, command: "PCP{raw:02d}", map: charge_priority }
+  - { metric: battery.charge_current_limit, command: "MNCHGC{raw:03d}" }
+
+notes: |
+  Not mapped, and why:
+    - grid.available — no clean boolean in the protocol. Derive it downstream from the
+      grid-channel voltage, or from QMOD reporting line mode.
+    - inverter.grid_charge — the family has no boolean grid-charge; it is expressed through
+      charger source priority, which is mapped.
+    - pv.energy / electrical.energy — QPIGS carries no cumulative counters. Later revisions
+      add QET/QEY (total/yearly generated energy); add them once the protocol version is known.
+
+  Protocol 18 units answer the "^P005QPIGS" form instead of "QPIGS". If `--probe` gets a
+  response to the ^P form and not the bare one, fork this file and prefix the commands.
+
+  Field counts vary between revisions. The transport ignores indices past the end of a short
+  response rather than failing the whole poll, so a variant loses points, not the device.

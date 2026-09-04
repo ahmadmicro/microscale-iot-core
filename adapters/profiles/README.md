@@ -1,7 +1,8 @@
-# Inverter profiles
+# Device profiles
 
-One file per inverter family. **Adding an inverter is a file, not a module** — the facade
-(`sdk/iotcore/inverter.py`) and the bridge (`adapters/inverter_bridge.py`) are already written.
+One file per device family — inverters, charge controllers and battery BMSes.
+**Adding a device is a file, not a module** — the facade (`sdk/iotcore/profile.py`) and the
+bridge (`adapters/profile_bridge.py`) are already written.
 
 A hybrid inverter is the most valuable device on an energy site: it reports PV, battery, grid
 and load in one place, and it holds the setpoints (grid-charge, charge current, output priority)
@@ -16,6 +17,7 @@ under different names. So this follows the repo's path-B pattern (see
 |---|---|---|
 | `modbus-rtu` / `modbus-tcp` | Deye, Sunsynk, SRNE, Growatt, most Chinese hybrids | `register`, `type`, `scale` |
 | `voltronic-pip` | the Axpert/PIP text protocol and everything rebadged from it | `command`, `index` |
+| `pylontech-console` | Pylontech, Dyness and compatible clones (read-only) | `index`, `pack` |
 
 `modbus-tcp` is the same map through an RS-485-to-Ethernet gateway — useful when the inverter
 is in a cabinet away from the gateway.
@@ -34,7 +36,7 @@ loads, not at runtime:
 - the transport's required addressing fields are present.
 
 A profile that would publish something the contract cannot carry fails at load, rather than three
-hours into a night plan. `tests/test_inverter_profiles.py` runs this for every shipped profile
+hours into a night plan. `tests/test_profiles.py` runs this for every shipped profile
 with no hardware and no broker.
 
 ## Conventions
@@ -57,13 +59,13 @@ with no hardware and no broker.
 
 ```bash
 # identify an unknown inverter (read-only; nothing here changes a setting)
-python -m adapters.inverter_bridge --probe --serial /dev/ttyUSB0
+python -m adapters.profile_bridge --probe --serial /dev/ttyUSB0
 
 # validate a profile you have written — no hardware, no broker
-python -m adapters.inverter_bridge --profile my-inverter --check
+python -m adapters.profile_bridge --profile my-inverter --check
 
 # run it
-python -m adapters.inverter_bridge --profile my-inverter --serial /dev/ttyUSB0 \
+python -m adapters.profile_bridge --profile my-inverter --serial /dev/ttyUSB0 \
     --site habeeb-lagos --device inverter-01
 ```
 
@@ -80,7 +82,31 @@ python -m adapters.inverter_bridge --profile my-inverter --serial /dev/ttyUSB0 \
 
 ## Shipped
 
-| Profile | Model | Status |
+Aimed at the brands that actually sell in this market. **Nothing here is `verified` yet** —
+none has met its hardware, and that word is reserved for when one has.
+
+| Profile | Covers | Status |
 |---|---|---|
-| `litharv-4k2` | Litharv 4.2 kW / 24 V | **unverified** — Voltronic/PIP hypothesis, writes disabled ([catalog](../../catalog/litharv-4k2-24.yaml)) |
+| `deye-sg04lp1` | Deye SUN-*K-SG04LP1 / SG01LP1, and Sunsynk (same hardware) — the most widely installed hybrid in Nigeria | **unverified**, community map, writes disabled ([catalog](../../catalog/deye-sun-sg04lp1.yaml)) |
+| `voltronic-axpert` | The Axpert/PIP rebadge tree: MPPSolar, Mecer, Effekta, Easun, MUST, SKYMAX and local brands | **unverified**, documented family protocol, writes enabled |
+| `srne-mppt` | SRNE MPPT charge controllers, and the controller half of the HF hybrids | **unverified** — but from the **vendor's own** protocol document ([catalog](../../catalog/srne-mppt.yaml)) |
+| `pylontech-console` | Pylontech and Dyness lithium banks, via the read-only console port | **unverified** ([catalog](../../catalog/pylontech-console.yaml)) |
+| `litharv-4k2` | Litharv 4.2 kW / 24 V (Lagos-built) | **unverified** — a PIP *hypothesis*, writes disabled ([catalog](../../catalog/litharv-4k2-24.yaml)) |
 | `modbus-reference` | — | `reference` — the shape of a Modbus profile, and the test fixture |
+
+### Wanted, and deliberately absent
+
+Shipping invented register numbers under a real vendor's name would look authoritative and be
+wrong, which is worse than shipping nothing. These are the gaps worth closing, in order of how
+much of this market they unlock:
+
+- **Growatt SPF / SPH off-grid and hybrid.** Very widely sold here. The grid-tied MIN/MAC/MAX
+  map is public, but the SPF series uses a completely different one to carry battery SoC and
+  off-grid loads, and that document was not obtainable. Needs the vendor's *SPF* protocol PDF.
+- **Felicity Solar** inverters and their lithium batteries. No protocol document found at all.
+  Some models are PIP-family — try `voltronic-axpert` with `--probe` first.
+- **Luminous** hybrids. Popular, but no open local protocol surfaced; likely a gate FAIL, which
+  is itself worth recording in the catalog once confirmed.
+- **Deye three-phase (SG04LP3 / SG05LP3).** Same vendor, different addresses. A fork of the
+  single-phase profile with the LP3 map, not a conditional inside it.
+- **JK / Seplos BMS** over Modbus, for the DIY-pack half of the storage market.
