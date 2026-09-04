@@ -23,14 +23,13 @@ class SchemaError(ValueError):
     pass
 
 
-def _load_registry() -> dict[str, Any]:
+def _load_registry() -> tuple[dict[str, Any], str]:
     with _REGISTRY_PATH.open() as fh:
         doc = yaml.safe_load(fh)
-    return dict(doc["metrics"])
+    return dict(doc["metrics"]), str(doc["version"])
 
 
-_METRICS: dict[str, Any] = _load_registry()
-SCHEMA_VERSION: str = "1.0"
+_METRICS, SCHEMA_VERSION = _load_registry()   # version comes FROM the registry, never a second copy
 
 
 def is_metric(metric: str) -> bool:
@@ -52,6 +51,24 @@ def is_writable(metric: str) -> bool:
     return bool(_METRICS[metric].get("writable", False))
 
 
+def category(metric: str) -> str:
+    _require(metric)
+    return str(_METRICS[metric].get("category", metric.partition(".")[0]))
+
+
+def enum_values(metric: str) -> list[str] | None:
+    """The permitted values for an enum-valued metric, or None if it isn't one."""
+    _require(metric)
+    values = _METRICS[metric].get("enum")
+    return list(values) if values else None
+
+
+def value_range(metric: str) -> tuple[float, float] | None:
+    _require(metric)
+    rng = _METRICS[metric].get("range")
+    return (rng[0], rng[1]) if rng else None
+
+
 def _require(metric: str) -> None:
     if metric not in _METRICS:
         raise SchemaError(f"unknown canonical metric: {metric!r} (not in metrics.yaml)")
@@ -66,9 +83,14 @@ def build_envelope(
     source: str | None = None,
     medium: str | None = None,
     seq: int | None = None,
+    cid: str | None = None,
     include_unit: bool = True,
 ) -> dict[str, Any]:
-    """Build a reading-envelope dict (validated against reading.envelope.schema.json shape)."""
+    """Build a reading-envelope dict (validated against reading.envelope.schema.json shape).
+
+    `cid` attributes this reading to the command that caused it — set it when publishing a
+    state change in response to a /cmd, so a controller can match effect to instruction.
+    """
     _require(metric)
     if quality not in _VALID_QUALITY:
         raise SchemaError(f"invalid quality {quality!r}")
@@ -91,4 +113,101 @@ def build_envelope(
         env["medium"] = medium
     if seq is not None:
         env["seq"] = seq
+    if cid is not None:
+        env["cid"] = cid
     return env
+
+
+# ── Command plane (v1.1) ──────────────────────────────────────────────────────
+# A command is either a bare scalar (the v1.0 form a dashboard toggle still sends) or an
+# envelope carrying correlation, ownership and expiry. Both are accepted on the wire;
+# `parse_command` normalises them so a receiver never has to branch on the form.
+
+ACK_ERRORS = frozenset({
+    "min_off_time", "min_on_time", "max_cycles", "outranked",
+    "not_writable", "out_of_range", "safe_mode", "unreachable", "device_error",
+})
+
+
+def _check_commanded_value(metric: str, value: Any) -> None:
+    """Reject a value the metric cannot hold, before it reaches a contactor."""
+    allowed = enum_values(metric)
+    if allowed is not None and value not in allowed:
+        raise SchemaError(f"{metric} accepts {allowed}, got {value!r}")
+    if canonical_unit(metric) == "bool" and not isinstance(value, bool):
+        raise SchemaError(f"{metric} is a boolean point, got {value!r}")
+    rng = value_range(metric)
+    if rng is not None and isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not rng[0] <= value <= rng[1]:
+            raise SchemaError(f"{metric} out of range {rng}: {value}")
+
+
+def build_command(
+    metric: str,
+    value: Any,
+    *,
+    cmd_id: str | None = None,
+    by: str | None = None,
+    priority: int | None = None,
+    ttl: int | None = None,
+    expires_at_ms: int | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Build a command envelope for a writable point (command.envelope.schema.json)."""
+    _require(metric)
+    if not is_writable(metric):
+        raise SchemaError(f"metric {metric!r} is not writable in the registry")
+    _check_commanded_value(metric, value)
+    if priority is not None and not 0 <= priority <= 100:
+        raise SchemaError(f"priority must be 0-100, got {priority}")
+    if ttl is not None and ttl < 0:
+        raise SchemaError(f"ttl must not be negative, got {ttl}")
+
+    cmd: dict[str, Any] = {"v": value}
+    for key, val in (("id", cmd_id), ("by", by), ("prio", priority),
+                     ("ttl", ttl), ("exp", expires_at_ms), ("reason", reason)):
+        if val is not None:
+            cmd[key] = val
+    return cmd
+
+
+def parse_command(payload: Any) -> tuple[Any, dict[str, Any]]:
+    """Normalise either command form to (value, metadata).
+
+    A bare scalar yields empty metadata, so a receiver written against the envelope
+    keeps working with a v1.0 publisher — that back-compatibility is the point.
+    """
+    if isinstance(payload, dict):
+        if "v" not in payload:
+            raise SchemaError("command envelope has no 'v'")
+        return payload["v"], {k: val for k, val in payload.items() if k != "v"}
+    return payload, {}
+
+
+def build_ack(
+    cmd_id: str,
+    ok: bool,
+    *,
+    t_ms: int | None = None,
+    state: Any = None,
+    err: str | None = None,
+    retry_after: int | None = None,
+) -> dict[str, Any]:
+    """Build the /ack payload confirming or refusing a command."""
+    if not ok and err is None:
+        raise SchemaError("a refused command must carry an err code")
+    if err is not None and err not in ACK_ERRORS:
+        raise SchemaError(f"unknown ack error {err!r} (expected one of {sorted(ACK_ERRORS)})")
+
+    ack: dict[str, Any] = {
+        "id": cmd_id,
+        "ok": ok,
+        "t": t_ms if t_ms is not None else int(time.time() * 1000),
+    }
+    if state is not None:
+        ack["state"] = state
+    if err is not None:
+        ack["err"] = err
+    if retry_after is not None:
+        ack["retry_after"] = retry_after
+    return ack

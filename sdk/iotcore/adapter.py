@@ -73,6 +73,16 @@ class Adapter:
     accuracy_class: str | None = None
     points: list[Point] = []
     commands: list[Command] = []
+    # v1.1 descriptor fields — all optional, omitted from $meta when unset.
+    # They are what lets a controller reason about a device instead of just reading it:
+    # what it is, what it draws, how critical it is, and what a lost controller should mean.
+    role: str | None = None              # load | source | storage | meter | gateway
+    rated_power_w: float | None = None
+    priority: int | None = None          # 0 (shed first) .. 100 (never)
+    failsafe: str | None = None          # on | off | last — state on ttl expiry/controller loss
+    fed_by: str | None = None            # upstream breaker/meter device id
+    bus: str | None = None               # which site bus this sits on
+    constraints: dict[str, dict[str, Any]] = {}   # metric -> actuation limits
 
     def __init__(self, *, site: str, device_id: str, host: str = "localhost", port: int = 1883,
                  spool_dir: str | None = None,
@@ -119,6 +129,14 @@ class Adapter:
         return f"{self._base()}/$online"
 
     # ---- descriptor ----
+    def _channel(self, cid: str, points: list[str]) -> dict[str, Any]:
+        """One channel entry, carrying only the constraints for metrics it actually exposes."""
+        chan: dict[str, Any] = {"id": cid, "points": points}
+        limits = {m: c for m, c in self.constraints.items() if m in points}
+        if limits:
+            chan["constraints"] = limits
+        return chan
+
     def _descriptor(self) -> dict[str, Any]:
         channels: dict[str, list[str]] = {}
         for item in (*self.points, *self.commands):
@@ -134,7 +152,13 @@ class Adapter:
             "source": self.source,
             "accuracy_class": self.accuracy_class,
             "online": True,
-            "channels": [{"id": cid, "points": pts} for cid, pts in channels.items()],
+            "role": self.role,
+            "rated_power_w": self.rated_power_w,
+            "priority": self.priority,
+            "failsafe": self.failsafe,
+            "fed_by": self.fed_by,
+            "bus": self.bus,
+            "channels": [self._channel(cid, pts) for cid, pts in channels.items()],
         }
         # unset optionals are OMITTED, not null — the descriptor schema has no null members
         return {k: v for k, v in desc.items() if v is not None}

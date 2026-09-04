@@ -38,6 +38,10 @@
     "seq": {
       "type": "integer",
       "description": "Monotonic per-(device,channel,metric) sequence number. Lets consumers detect gaps and lets the edge replay buffered readings in order after reconnect."
+    },
+    "cid": {
+      "type": "string",
+      "description": "v1.1, optional. The id of the command that caused this state change (see command.envelope.schema.json). Lets a controller match an observed state back to the instruction it issued, instead of inferring causation from timing. Omit for readings not caused by a command."
     }
   }
 }

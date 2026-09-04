@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://microscale.io/schemas/telemetry/command-1.1.json",
+  "title": "Canonical Command",
+  "description": "The payload published (NOT retained) to ms/<site>/<device>/<channel>/<metric>/cmd, writing a writable point. Two accepted forms: a bare scalar (the v1.0 form — still valid, still what a plain dashboard toggle sends) or an object carrying correlation, ownership and expiry. The object form is what an autonomous controller uses, because a plan needs to know whether its instruction landed, who outranks whom, and when the instruction stops applying.",
+  "oneOf": [
+    {
+      "title": "Bare value (v1.0 form)",
+      "type": ["number", "string", "boolean"]
+    },
+    {
+      "title": "Command envelope (v1.1 form)",
+      "type": "object",
+      "required": ["v"],
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "type": ["number", "string", "boolean"],
+          "description": "The commanded value, in the metric's canonical unit."
+        },
+        "id": {
+          "type": "string",
+          "description": "Correlation id, unique per command. Echoed on the /ack topic and, where the device supports it, as `cid` on the resulting reading envelope."
+        },
+        "by": {
+          "type": "string",
+          "description": "Who issued this: e.g. \"hems-kernel\", \"hems-agent\", \"dashboard:ada@example.com\", \"matter:apple-home\". Recorded for audit — this is the answer to \"why is my water heater off?\""
+        },
+        "prio": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Arbitration rank, 0-100. A receiver that is honouring a higher-priority instruction (typically a user hold) refuses a lower-priority command with err \"outranked\" rather than silently fighting it."
+        },
+        "ttl": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds this instruction remains in force. On expiry the point reverts to the failsafe state declared in the device descriptor. A controller that dies therefore releases its loads instead of stranding them."
+        },
+        "exp": {
+          "type": "integer",
+          "description": "Absolute expiry, UTC epoch milliseconds. An alternative to ttl for instructions tied to a wall-clock event (\"until midnight\"). If both are present, the earlier wins."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Human-readable justification, surfaced in the UI and stored in the audit trail."
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "ack": {
+      "$comment": "Payload for ms/<site>/<device>/<channel>/<metric>/ack — published NOT retained by the receiver of a command. Referenced by tooling; not part of the oneOf above.",
+      "title": "Command Acknowledgement",
+      "type": "object",
+      "required": ["id", "ok", "t"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "description": "The command id being acknowledged." },
+        "ok": { "type": "boolean", "description": "Whether the command was applied." },
+        "t":  { "type": "integer", "description": "Ack time, UTC epoch milliseconds." },
+        "state": {
+          "type": ["number", "string", "boolean"],
+          "description": "The resulting state. Present when ok is true; this is the CONFIRMED value, as distinct from the optimistic echo."
+        },
+        "err": {
+          "type": "string",
+          "description": "Why it was refused. Known codes: min_off_time, min_on_time, max_cycles, outranked, not_writable, out_of_range, safe_mode, unreachable, device_error.",
+          "examples": ["min_off_time", "outranked", "safe_mode"]
+        },
+        "retry_after": {
+          "type": "integer",
+          "description": "Seconds after which the same command would likely succeed. Set with min_off_time / min_on_time / max_cycles so a controller can schedule rather than poll."
+        }
+      }
+    }
+  }
+}
