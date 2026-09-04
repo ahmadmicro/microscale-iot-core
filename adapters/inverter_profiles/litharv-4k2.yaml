@@ -1,0 +1,101 @@
+# Litharv 4.2 kW / 24 V hybrid inverter (Litharv Energy, Ikeja, Lagos).
+#
+# ██ STATUS: UNVERIFIED HYPOTHESIS — DO NOT DEPLOY AGAINST A LIVE INVERTER UNTIL BENCHED ██
+#
+# Litharv publishes no register map. The unit's signature — Nigerian brand, Wi-Fi/GPRS cloud
+# dongle, 120 A MPPT, 60-500 Vdc PV input — matches the OEM platforms that are rebadged across
+# this market, and the most common of those by far is the Voltronic/Axpert "PIP" text protocol
+# (also sold as MPPSolar, Mecer, Effekta, Easun and many others). The field layout below is the
+# STANDARD QPIGS/QPIRI/QMOD layout for that family, which is well documented and stable — so if
+# the unit is in that family, this profile is close to correct. If it answers Modbus instead,
+# throw this away and write a `transport: modbus-rtu` profile; nothing else in the stack changes.
+#
+# HOW TO VERIFY (in order of how fast it resolves):
+#   1. Ask Litharv for the RS-485 communication protocol document. They are a manufacturer, in
+#      Lagos, and this is a normal request. Fastest path by a wide margin.
+#   2. Identify the Wi-Fi/GPRS dongle (Solarman LSW-3, Shine, ...) — the stick usually names
+#      the OEM platform outright.
+#   3. Probe the port. Voltronic first, because it self-identifies:
+#         python -m adapters.inverter_bridge --probe --serial /dev/ttyUSB0
+#      QPI returns the protocol id, QID the serial number. A protocol-18 unit answers the
+#      "^P005QPI" form instead of "QPI" — the probe tries both.
+#   4. If nothing answers, sweep Modbus: slave 1, 9600/4800/19200 8N1, holding registers 0-200,
+#      and compare against the inverter's own LCD to confirm scaling before trusting anything.
+#
+# WRITES ARE NOT ENABLED HERE. Read the whole map, snapshot every setting from the LCD, and only
+# then uncomment the `write:` block below and test ONE reversible setpoint. Never bulk-write a
+# map you discovered by probing.
+
+model: litharv.4k2-24
+transport: voltronic-pip
+status: unverified
+
+connection:
+  baudrate: 2400          # the PIP family default; some later units are 9600
+  timeout: 2.0
+  write_settle_s: 0.5
+
+maps:
+  # canonical value -> raw. Declared once; reads invert it, writes apply it, so a read-back
+  # can never disagree with what a write meant.
+  mode:
+    # QMOD answers a single letter. P/S/H are all "not delivering from an active source".
+    "off": D              # shutdown
+    standby: S
+    grid: L               # line mode — running from mains
+    inverting: B          # battery mode
+    fault: F
+  output_priority:
+    grid: 0               # POP00 — utility first
+    solar: 1              # POP01 — solar first
+    solar_battery: 2      # POP02 — SBU
+    # note: canonical `solar_grid` has no Voltronic equivalent and is deliberately absent
+  charge_priority:
+    grid: 0               # PCP00 — utility first
+    solar_grid: 2         # PCP02 — solar and utility
+    solar: 3              # PCP03 — solar only
+    "none": 1             # PCP01 — solar first (utility only when solar is absent)
+
+read:
+  # ── QPIGS: general status. Indices are the standard PIP layout. ──────────────
+  - { metric: electrical.voltage,        channel: grid, command: QPIGS, index: 0, source: grid }
+  - { metric: electrical.frequency,      channel: grid, command: QPIGS, index: 1, source: grid }
+  - { metric: electrical.voltage,        channel: load, command: QPIGS, index: 2 }
+  - { metric: electrical.frequency,      channel: load, command: QPIGS, index: 3 }
+  - { metric: electrical.apparent_power, channel: load, command: QPIGS, index: 4 }
+  - { metric: electrical.active_power,   channel: load, command: QPIGS, index: 5 }
+  - { metric: battery.voltage,           command: QPIGS, index: 8,  source: battery }
+  # field 9 is charge current, field 15 is discharge current, both positive; canonical
+  # battery.current is signed, positive = charging
+  - { metric: battery.current,           command: QPIGS, index: 9, minus_index: 15, source: battery }
+  - { metric: battery.soc,               command: QPIGS, index: 10, source: battery }
+  - { metric: inverter.temperature,      command: QPIGS, index: 11 }
+  - { metric: pv.current,                channel: mppt-1, command: QPIGS, index: 12, source: solar }
+  - { metric: pv.voltage,                channel: mppt-1, command: QPIGS, index: 13, source: solar }
+  - { metric: pv.power,                  channel: mppt-1, command: QPIGS, index: 19, source: solar }
+
+  # ── QMOD: one letter of device mode ─────────────────────────────────────────
+  - { metric: inverter.state, command: QMOD, index: 0, map: mode }
+
+  # ── QPIRI: ratings and the current setpoints, which is what a write reads back ──
+  - { metric: battery.charge_current_limit, command: QPIRI, index: 14 }
+  - { metric: inverter.output_priority,     command: QPIRI, index: 16, map: output_priority }
+  - { metric: inverter.charge_priority,     command: QPIRI, index: 17, map: charge_priority }
+
+# write:
+#   ── ENABLE ONLY AFTER THE READ MAP IS CONFIRMED ON THE PHYSICAL UNIT ──
+#   - { metric: inverter.output_priority, command: "POP{raw:02d}", map: output_priority }
+#   - { metric: inverter.charge_priority, command: "PCP{raw:02d}", map: charge_priority }
+#   - { metric: battery.charge_current_limit, command: "MNCHGC{raw:03d}" }
+
+notes: |
+  Not mapped, and why:
+    - grid.available — the PIP protocol has no clean boolean for it. Derive it downstream from
+      the grid-channel voltage, or from QMOD reporting line mode.
+    - inverter.grid_charge — Voltronic has no boolean grid-charge; it is expressed through
+      charger source priority, which is already mapped.
+    - pv.energy / electrical.energy — QPIGS carries no cumulative counters. Later PIP revisions
+      add QET/QEY (total/yearly generated energy); add them once the protocol version is known.
+  Field counts vary between protocol revisions. The transport ignores indices past the end of a
+  short response rather than failing the whole poll, so a variant loses points instead of the
+  device.

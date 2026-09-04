@@ -30,6 +30,20 @@ from . import schema
 from .broker import connect_kwargs, make_client
 
 
+class CommandRefused(Exception):
+    """Raised by `on_command` when a write cannot be applied. Produces a negative ack
+    carrying the reason, so a controller learns its instruction did NOT land instead of
+    inferring success from silence.
+
+        raise CommandRefused("min_off_time", retry_after=187)
+    """
+
+    def __init__(self, err: str, *, retry_after: int | None = None):
+        super().__init__(err)
+        self.err = err
+        self.retry_after = retry_after
+
+
 @dataclass
 class Point:
     metric: str
@@ -122,6 +136,9 @@ class Adapter:
     def _topic_cmd(self, metric: str, channel: str) -> str:
         return f"{self._base()}/{channel}/{metric}/cmd"
 
+    def _topic_ack(self, metric: str, channel: str) -> str:
+        return f"{self._base()}/{channel}/{metric}/ack"
+
     def _topic_meta(self) -> str:
         return f"{self._base()}/$meta"
 
@@ -207,17 +224,50 @@ class Adapter:
             send(*self._buffer.popleft())
 
     def _on_message(self, client, userdata, msg):  # noqa: ANN001
+        """Handle a /cmd. Accepts BOTH command forms: a bare scalar (v1.0) or an envelope
+        (v1.1). When the envelope carries an `id`, the outcome is acknowledged on the /ack
+        topic and the resulting state is tagged with `cid` — so a controller can tell a
+        completed write from a lost one. A bare scalar has no id, so it gets the v1.0
+        behaviour it has always had: an optimistic echo and no ack."""
         parts = msg.topic.split("/")
         if parts[-1] != "cmd":
             return
         metric, channel = parts[-2], parts[-3]
+        raw = msg.payload.decode(errors="replace").strip()
+        if not raw:
+            return                      # a cleared retained command, or a stray empty publish
         try:
-            value = json.loads(msg.payload.decode())
+            payload = json.loads(raw)
         except json.JSONDecodeError:
-            value = msg.payload.decode()
-        self.on_command(metric, value)
-        # echo resulting state back on the point topic (optimistic; real devices confirm)
-        self.publish(metric, self.on_command_state(metric, value), channel=channel)
+            payload = raw
+        try:
+            value, meta = schema.parse_command(payload)
+        except schema.SchemaError:
+            return
+        cid = meta.get("id")
+
+        try:
+            self.on_command(metric, value)
+            state = self.on_command_state(metric, value)
+        except CommandRefused as refusal:
+            self._ack(metric, channel, cid, False, err=refusal.err,
+                      retry_after=refusal.retry_after)
+            return
+        except Exception:
+            # An adapter bug must not take the MQTT client loop down with it — a dead loop
+            # means every OTHER point on this device stops publishing too.
+            self._ack(metric, channel, cid, False, err="device_error")
+            return
+        # echo resulting state back on the point topic (optimistic unless a subclass
+        # confirms it by reading the device back in on_command_state)
+        self.publish(metric, state, channel=channel, cid=cid)
+        self._ack(metric, channel, cid, True, state=state)
+
+    def _ack(self, metric: str, channel: str, cid: str | None, ok: bool, **kw: Any) -> None:
+        if cid is None:          # v1.0 command form — nothing to correlate an ack to
+            return
+        self._publish(self._topic_ack(metric, channel),
+                      json.dumps(schema.build_ack(cid, ok, **kw)))
 
     def _tick(self) -> None:
         # read() may key by metric, or by (metric, channel) for multi-channel devices
@@ -233,14 +283,14 @@ class Adapter:
     # ---- publishing ----
     def publish(self, metric: str, value: Any, *, channel: str = "main",
                 source: str | None = None, medium: str | None = None,
-                quality: str = "good") -> None:
+                quality: str = "good", cid: str | None = None) -> None:
         key = (channel, metric)
         self._seq[key] = self._seq.get(key, 0) + 1
         env = schema.build_envelope(
             metric, value, quality=quality,
             source=source if source is not None else self.source,
             medium=medium if medium is not None else self.medium,
-            seq=self._seq[key],
+            seq=self._seq[key], cid=cid,
         )
         topic = self._topic_point(metric, channel)
         if self._connected:

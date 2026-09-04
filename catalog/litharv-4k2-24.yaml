@@ -1,0 +1,39 @@
+# CANDIDATE — gate UNRESOLVED. Protocol not yet identified; profile is a hypothesis.
+model: litharv.4k2-24          # Litharv 4.2 kW / 24 V hybrid inverter
+class: Cat3                    # site source: PV + battery + grid interface, and setpoints
+interface: serial              # RS-232/RS-485 — protocol family TBD (see gate)
+metrics: [pv.power, pv.voltage, pv.current, battery.soc, battery.voltage, battery.current,
+          electrical.voltage (grid/load), electrical.frequency, electrical.active_power,
+          electrical.apparent_power, inverter.state, inverter.temperature,
+          inverter.output_priority, inverter.charge_priority, battery.charge_current_limit]
+gate:
+  stock: UNRESOLVED — the vendor ships a Wi-Fi/GPRS dongle that reports to a cloud app, which
+    fails the open-data gate as the data path. A local serial port is present; whether it
+    speaks an open protocol is the open question. PASS is expected but NOT yet demonstrated.
+  resolve_by: |
+    1. Ask Litharv for the RS-485 communication protocol document (Ikeja; they are the
+       manufacturer, and this is the fastest path by a wide margin).
+    2. Identify the Wi-Fi/GPRS stick — it usually names the OEM platform outright.
+    3. python -m adapters.inverter_bridge --probe --serial /dev/ttyUSB0
+       (read-only; tries QPI/QID/QMOD and the protocol-18 ^P00 form)
+    4. If no PIP response: Modbus sweep, slave 1, 9600/4800/19200 8N1, holding registers 0-200.
+benchmark: TBD — confirm every scale against the inverter's own LCD at two operating points,
+    not one (a factor-of-10 error hides at zero). Then measure PV and load power against a
+    reference meter, and battery SoC against the BMS.
+adapter: adapters/inverter_bridge.py --profile litharv-4k2
+    (adapters/inverter_profiles/litharv-4k2.yaml — status: unverified)
+procurement: { supplier: Litharv Energy Nigeria (Ikeja, Lagos), landed_unit_cost: TBD,
+               certification: TBD (SONCAP) }
+notes: |
+  - Nameplate from the retail listing: 4.2 kW, 24 V, built-in 120 A MPPT, PV input 60-500 Vdc,
+    pure sine, Wi-Fi/GPRS monitoring on iOS/Android.
+  - That signature matches the OEM platforms rebadged across this market. The most common by
+    far is Voltronic/Axpert ("PIP") — also sold as MPPSolar, Mecer, Effekta, Easun — so the
+    shipped profile encodes the standard QPIGS/QPIRI/QMOD layout as a working hypothesis. SRNE
+    and MUST (Modbus RTU) are the other candidates.
+  - DO NOT use the cloud dongle as the data path, and do not let it contend for the same port
+    as the adapter. Treat the stick as absent.
+  - Writes are DISABLED in the profile until the read map is confirmed on the physical unit.
+    Read everything, snapshot every setting from the LCD, then enable one reversible setpoint.
+  - COMMERCIAL NOTE: a local inverter manufacturer with no local energy-management software is
+    a partner, not just a supplier. The protocol request is also a first conversation.

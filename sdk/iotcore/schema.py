@@ -129,13 +129,23 @@ ACK_ERRORS = frozenset({
 })
 
 
+_NON_NUMERIC_UNITS = frozenset({"enum", "bool", "rgb-hex"})
+
+
 def _check_commanded_value(metric: str, value: Any) -> None:
     """Reject a value the metric cannot hold, before it reaches a contactor."""
     allowed = enum_values(metric)
     if allowed is not None and value not in allowed:
         raise SchemaError(f"{metric} accepts {allowed}, got {value!r}")
-    if canonical_unit(metric) == "bool" and not isinstance(value, bool):
+    unit = canonical_unit(metric)
+    if unit == "bool" and not isinstance(value, bool):
         raise SchemaError(f"{metric} is a boolean point, got {value!r}")
+    # A numeric point must be given a number. Without this a stray "" or "on" reaches the
+    # transport as a string and fails there — in an MQTT callback, where the traceback is
+    # a dead client loop rather than a refused command.
+    if unit not in _NON_NUMERIC_UNITS and allowed is None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise SchemaError(f"{metric} is numeric ({unit}), got {value!r}")
     rng = value_range(metric)
     if rng is not None and isinstance(value, (int, float)) and not isinstance(value, bool):
         if not rng[0] <= value <= rng[1]:
