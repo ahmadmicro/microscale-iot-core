@@ -181,11 +181,17 @@ class Adapter:
         return {k: v for k, v in desc.items() if v is not None}
 
     # ---- lifecycle ----
+    def stop(self) -> None:
+        """Ask run() to shut down cleanly. Without this an adapter can only be killed, which
+        means no last-will tidy-up on SIGTERM and no way for a test to stop polling."""
+        self._stopping = True
+
     def run(self) -> None:
+        self._stopping = False
         self._client.connect(self.host, self.port, keepalive=30)
         self._client.loop_start()
         try:
-            while True:
+            while not self._stopping:
                 if self._connected:
                     self._tick()
                 time.sleep(self.poll_interval)

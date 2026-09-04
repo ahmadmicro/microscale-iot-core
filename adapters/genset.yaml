@@ -1,0 +1,50 @@
+# Genset adapter config — the dry-contact retrofit path (no vendor protocol required).
+#
+# This composes a generator out of hardware the catalog already covers: a relay across the
+# remote-start terminals, a CT on the output, a run-detect input, and a tank sender. Each of
+# those is its own canonical device; this adapter turns them into one canonical GENSET, and
+# owns the engine-safety guards around starting it.
+#
+# If the generator has a smart controller (SmartGen HGM6xxxNC, Deep Sea DSE) on RS-485, prefer
+# that — it reports oil pressure, coolant temperature and fault codes that no retrofit can see.
+# See catalog/smartgen-hgm6120.yaml for what is needed to unlock it.
+
+broker:
+  host: localhost
+  port: 1883
+
+site: habeeb-lagos
+device: genset-01
+
+engine:
+  rated_w: 5000                 # nameplate output; genset.load_fraction is measured against it
+  min_run_min: 45               # a diesel stopped sooner than this wet-stacks
+  cooldown_min: 5               # a starter motor is not a relay
+  max_starts_per_hour: 4        # a controller in a loop must not crank an engine to death
+  crank_timeout_s: 30           # how long a start may take before silence means failure
+  fuel_floor_fraction: 0.10     # a start that cannot complete is worse than no start
+
+control:
+  # The relay that closes the remote-start loop. The adapter commands it on the canonical
+  # bus like any other consumer, so the relay can be Zigbee, Tasmota, or anything else.
+  start_topic: ms/habeeb-lagos/relay-gen/main/device.relay/cmd
+  start_mode: maintained        # maintained = closed while running; pulse = momentary crank
+  pulse_s: 2.0                  # only used when start_mode is pulse
+
+sources:
+  # Canonical topics this genset is assembled from. All optional — the adapter degrades to
+  # what it has, and says so through the metrics it publishes rather than guessing.
+  run_detect: ms/habeeb-lagos/gen-contact/main/environment.contact
+  power:      ms/habeeb-lagos/gen-meter/main/electrical.active_power
+  fuel:       ms/habeeb-lagos/tank-01/main/fuel.level_fraction
+
+  # The changeover / mains-present signal. WITHOUT THIS the adapter cannot refuse to crank
+  # into a closed transfer switch, so wire it if the changeover exposes an auxiliary contact.
+  # The mechanical interlock is still the real protection — this is the software declining to
+  # lean on it.
+  grid_connected: ms/habeeb-lagos/changeover-01/main/grid.available
+
+# NOT configured here, on purpose:
+#   quiet hours, a nightly start budget, what a kWh of diesel is worth against the
+#   alternatives. Those are POLICY and belong to the controller's site model, not to the
+#   engine. This file is about keeping the machine alive whatever the policy decides.

@@ -1,0 +1,47 @@
+# CANDIDATE — gate PASSES stock (open MODBUS over RS-485); BLOCKED on the register table.
+model: smartgen.hgm6120nc      # SmartGen HGM6120NC / 6120UC AMF genset controller
+aliases: [smartgen.hgm6110nc, deepsea.dse-gencomm]
+class: Cat3                    # genset controller: engine telemetry + remote start + AMF
+interface: modbus              # Modbus RTU over RS-485
+metrics: [genset.state, genset.command, genset.mode, genset.fault, genset.run_hours,
+          genset.starts, genset.oil_pressure, genset.coolant_temp,
+          genset.start_battery_voltage, genset.load_fraction, electrical.voltage,
+          electrical.frequency, electrical.current, electrical.active_power, fuel.level_fraction]
+gate:
+  stock: >-
+    PASS on access — SmartGen advertise "three remote" functions over RS-485 MODBUS with no
+    vendor software required, and Deep Sea publish the GenComm standard openly. Nothing here
+    is cloud-locked.
+  blocked_on: >-
+    THE REGISTER TABLE. SmartGen keep it in a separate MODBUS communication protocol document,
+    not in the product manuals — three of their published PDFs were checked (HGM6100U manual,
+    HGM6100N manual, HGM6100N-4G manual) and none contains it. Deep Sea's GenComm register
+    list is public but was not obtainable in a form that could be quoted accurately.
+    A profile will NOT be written from guesswork: on a genset controller a mis-addressed write
+    is a crank command.
+  resolve_by: |
+    1. CHECK THE SUFFIX FIRST. Only the NC / UC / CAN variants have RS-485. A plain HGM6110N
+       or HGM6120N has no port at all, and no document will help.
+    2. Request "HGM6100 series MODBUS communication protocol" from SmartGen (smartgen.cn
+       download centre, or the distributor). This is a normal request and the fastest path.
+    3. For Deep Sea, obtain the DSE Modbus GenComm standard — page 4 is basic instrumentation
+       (oil pressure, coolant temperature, fuel level, battery volts, engine speed) and is
+       what most of these metrics map to.
+    4. Read every value against the controller's own display before trusting it, and confirm
+       the run-hour counter against the panel — it is the one number a maintenance schedule
+       depends on.
+adapter: >-
+  adapters/genset.py today (dry-contact retrofit, no vendor protocol needed).
+  A adapters/profiles/smartgen-hgm6120.yaml device profile once the register table is in hand;
+  it will feed the same adapter, so nothing downstream changes.
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - WHY IT IS WORTH THE CHASE: the retrofit path gives run detection, output power and fuel
+    level. It is blind to engine health — oil pressure, coolant temperature, start-battery
+    voltage, fail-to-start. A flat start battery is the classic way an automated generator
+    plan fails silently at 2 a.m., and only the controller can see it coming.
+  - The controller also owns the AMF changeover, so its mains/gen state is the authoritative
+    interlock signal. Until then, wire the changeover's auxiliary contact to a canonical
+    topic and point the genset adapter's `grid_connected` source at it.
+  - Never let software be the only thing preventing grid/generator paralleling. The
+    changeover interlock is mechanical; the adapter's refusal is defence in depth.

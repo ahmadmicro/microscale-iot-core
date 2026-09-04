@@ -126,6 +126,9 @@ def build_envelope(
 ACK_ERRORS = frozenset({
     "min_off_time", "min_on_time", "max_cycles", "outranked",
     "not_writable", "out_of_range", "safe_mode", "unreachable", "device_error",
+    # engine-start conditions: an operator needs these distinguishable, because the fix
+    # for each is different — wait, open a breaker, or go and buy diesel.
+    "interlock", "no_fuel",
 })
 
 
