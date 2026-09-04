@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.1",
+  "site": "habeeb-lagos",
+  "label": "Habeeb residence",
+  "timezone": "Africa/Lagos",
+  "location": { "lat": 6.45, "lon": 3.39 },
+
+  "phases": 1,
+  "nominal_voltage": 230,
+  "nominal_frequency": 50,
+  "main_breaker_a": 63,
+  "export_allowed": false,
+
+  "buses": [
+    { "id": "essential",     "label": "Backed loads",   "fed_by": "inverter-01", "backed": true },
+    { "id": "non-essential", "label": "Unbacked loads", "fed_by": "changeover-01", "backed": false }
+  ],
+
+  "pv": { "kwp": 6.6, "tilt": 12, "azimuth": 180, "strings": 2 },
+
+  "storage": {
+    "nameplate_wh": 10000,
+    "chemistry": "LFP",
+    "max_dod": 0.9,
+    "soc_floor": 15
+  },
+
+  "inverter": {
+    "model": "litharv.4k2-24",
+    "profile": "voltronic-pip",
+    "rated_w": 4200
+  },
+
+  "genset": {
+    "device": "genset-01",
+    "rated_kva": 5,
+    "controller": "smartgen.hgm6120nc",
+    "min_run_min": 45,
+    "min_load_fraction": 0.35,
+    "max_starts_per_day": 3,
+    "curfew": ["22:00", "06:00"],
+    "tank_litres": 25,
+    "fuel_price_per_litre": 1200
+  },
+
+  "tariff": {
+    "currency": "NGN",
+    "import_per_kwh": 225,
+    "genset_per_kwh": "computed"
+  },
+
+  "never_shed": ["din-01", "plug-03", "gateway-01"]
+}

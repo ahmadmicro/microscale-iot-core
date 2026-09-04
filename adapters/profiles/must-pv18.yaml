@@ -1,0 +1,67 @@
+# MUST PV18 / PH18 / EP18 series (a.k.a. PV1800, PH1800) — MUST Power, widely sold in Nigeria.
+#
+# Note the addressing: MUST uses a segmented register space where the leading digits identify
+# the sub-device (15xxx = the solar charger, 25xxx = the inverter, 44xxx = the BMS block), not
+# a Modbus 4xxxx table offset. Addresses are used verbatim, as printed here.
+#
+# STATUS: unverified — the map is reverse-engineered by the community, not published by MUST in
+# a form that was obtainable. Read every point against the inverter's own display first.
+
+model: must.pv18
+device_class: inverter
+transport: modbus-rtu
+status: unverified
+provenance: >-
+  Register addresses and scaling from the community ESPHome configurations for the MUST PV1800
+  (gist.github.com/vladyspavlov/5ac21cb58923482eff8e7bbb2d0854b3 and
+  github.com/taHC81/MUST-ESPhome), cross-read against the mukaschultze/ha-must-inverter Home
+  Assistant integration, which documents itself as reverse-engineered. Serial parameters
+  (19200 8N1) from the same configurations. NOT from a MUST document, and NOT read against
+  hardware.
+
+connection:
+  unit: 4                 # MUST ships on slave id 4, not 1 — a common first stumble
+  baudrate: 19200
+  parity: N
+  stopbits: 1
+  write_settle_s: 0.5
+
+read:
+  # ── solar charger block (15xxx) ─────────────────────────────────────────────
+  - { metric: pv.voltage, channel: mppt-1, register: 15205, type: uint16, scale: 0.1, source: solar }
+  - { metric: pv.current, channel: mppt-1, register: 15207, type: uint16, scale: 0.1, source: solar }
+  - { metric: pv.power,   channel: mppt-1, register: 15208, type: uint16, source: solar }
+
+  # ── battery (25xxx for flow, 44xxx for the BMS-reported state) ──────────────
+  - { metric: battery.voltage, register: 25205, type: uint16, scale: 0.1, source: battery }
+  - { metric: battery.current, register: 25274, type: int16,  scale: 0.1, source: battery }
+  - { metric: battery.power,   register: 25273, type: int16,  source: battery }
+  # 44180 is only populated when a BMS is wired to the inverter over CAN. Without one it
+  # reads 0, which is indistinguishable from a flat battery — check it against the display
+  # before any plan is allowed to depend on it.
+  - { metric: battery.soc,     register: 44180, type: uint16, source: battery }
+
+  # ── grid and load (25xxx) ───────────────────────────────────────────────────
+  - { metric: electrical.voltage,      channel: grid, register: 25207, type: uint16, scale: 0.1, source: grid }
+  - { metric: electrical.active_power, channel: grid, register: 25214, type: int16,  source: grid }
+  - { metric: electrical.voltage,      channel: load, register: 25206, type: uint16, scale: 0.1 }
+  - { metric: electrical.active_power, channel: load, register: 25215, type: uint16 }
+
+  - { metric: inverter.temperature, register: 25233, type: uint16 }
+
+notes: |
+  Not mapped, and why:
+    - inverter.state — register 25201 holds the inverter work state and 15201 the charger work
+      state, but the enum VALUES are not documented in any source consulted. The canonical
+      metric is an enum, so publishing the raw number would break the contract, and guessing
+      the mapping would be worse. Read 25201 on a running unit in each mode, then add the map.
+    - pv.energy / electrical.energy — no confirmed cumulative counter addresses. A wrong
+      counter address poisons the historian's energy rollups, which is worse than having none.
+
+  No writes. The MUST register space includes charger calibration coefficients, and a
+  mis-addressed write there is not a setting change but a damaged charger profile. Writes stay
+  off until the read map is confirmed and the specific setpoint registers are verified
+  individually.
+
+  If this profile reads nothing at all, check the slave id (4, not 1) and the baud rate
+  (19200, not 9600) before assuming the wrong family.

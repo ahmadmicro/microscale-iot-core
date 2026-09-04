@@ -15,6 +15,35 @@
     "source":         { "type": "string", "enum": ["grid", "generator", "solar", "battery", "unknown"], "description": "Default carbon source tag for this device's energy points." },
     "accuracy_class": { "type": "string", "description": "Benchmarked accuracy vs a reference meter (from the catalog), e.g. \"1.0\" — measured, not vendor spec." },
     "online":         { "type": "boolean" },
+
+    "role": {
+      "type": "string",
+      "enum": ["load", "source", "storage", "meter", "gateway"],
+      "description": "v1.1, optional. What this device IS to the energy system. A controller asked to shed 800 W needs a candidate set, and \"every device with a writable relay\" is the wrong one — it includes the meter feeding its own telemetry."
+    },
+    "rated_power_w": {
+      "type": "number",
+      "description": "v1.1, optional. Nameplate draw when on, watts. Lets a plan be costed before the load is switched, and lets a shed be sized without waiting to observe it."
+    },
+    "priority": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "v1.1, optional. Default criticality, 0 (shed first) to 100 (never). A default, not a decision: the site's priority ladder and the user's overrides both outrank it."
+    },
+    "failsafe": {
+      "type": "string",
+      "enum": ["on", "off", "last"],
+      "description": "v1.1, optional. The state this point takes when a command's ttl expires or the controller is lost. Choose per load: fail ON for a fridge or lighting, OFF for a water heater. A dead controller is a real state and every actuator should have an answer for it."
+    },
+    "fed_by": {
+      "type": "string",
+      "description": "v1.1, optional. Device id of the upstream breaker/meter that feeds this device — the edge of the electrical topology graph, so a controller can tell what opening a breaker takes with it."
+    },
+    "bus": {
+      "type": "string",
+      "description": "v1.1, optional. Which bus in the site model this device sits on, e.g. \"essential\"."
+    },
     "channels": {
       "type": "array",
       "description": "A device may expose several channels (e.g. circuits on a multi-channel meter). Each lists the canonical metric keys it publishes.",
@@ -24,7 +53,24 @@
         "properties": {
           "id":     { "type": "string", "description": "Channel id, e.g. \"main\", \"circuit-3\"." },
           "label":  { "type": "string" },
-          "points": { "type": "array", "items": { "type": "string" }, "description": "Canonical metric keys, e.g. [\"electrical.voltage\", \"electrical.active_power\"]." }
+          "points": { "type": "array", "items": { "type": "string" }, "description": "Canonical metric keys, e.g. [\"electrical.voltage\", \"electrical.active_power\"]." },
+          "constraints": {
+            "type": "object",
+            "description": "v1.1, optional. Actuation limits per writable metric on this channel, keyed by canonical metric key. These belong in the CONTRACT rather than in a controller: publish them once and the kernel, the dashboard and any future consumer all honour the same compressor protection, instead of each re-learning it.",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "min_off_s":           { "type": "number", "description": "Seconds the point must stay off before it may be switched on again. Compressor short-cycle protection lives here." },
+                "min_on_s":            { "type": "number", "description": "Seconds the point must stay on before it may be switched off." },
+                "max_cycles_per_hour": { "type": "number", "description": "Cap on switching operations per hour." },
+                "switch_latency_s":    { "type": "number", "description": "Expected seconds between a command and an ack. A controller waits this long before treating silence as failure." },
+                "min":                 { "type": "number", "description": "Lower bound for a numeric setpoint, tighter than the registry range." },
+                "max":                 { "type": "number", "description": "Upper bound for a numeric setpoint, tighter than the registry range." },
+                "step":                { "type": "number", "description": "Granularity the device actually accepts for a numeric setpoint." }
+              }
+            }
+          }
         }
       }
     }

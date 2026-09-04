@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://microscale.io/schemas/telemetry/site-1.1.json",
+  "title": "Site Model",
+  "description": "Retained payload at ms/<site>/$site. The facts about an installation that are true of the SITE rather than of any one device: electrical topology, generation and storage capacity, tariffs, and the loads that must never be shed. A device descriptor says what a device can do; this says what the installation IS. Without it a controller can read every meter in the house and still not know what opening a breaker would do.",
+  "type": "object",
+  "required": ["schema_version", "site"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "string", "description": "Canonical schema version, e.g. \"1.1\"." },
+    "site":           { "type": "string", "description": "Site/tenant id — the top of the topic hierarchy." },
+    "label":          { "type": "string", "description": "Human name for the installation." },
+    "timezone":       { "type": "string", "description": "IANA zone, e.g. \"Africa/Lagos\". Local time is what schedules, quiet hours and tariff windows are expressed in." },
+    "location": {
+      "type": "object",
+      "description": "Used for solar position (sunrise, civil dusk, elevation) and for PV forecasting. Two numbers that several features depend on.",
+      "required": ["lat", "lon"],
+      "additionalProperties": false,
+      "properties": {
+        "lat":       { "type": "number", "minimum": -90, "maximum": 90 },
+        "lon":       { "type": "number", "minimum": -180, "maximum": 180 },
+        "elevation": { "type": "number", "description": "Metres above sea level." }
+      }
+    },
+
+    "phases":           { "type": "integer", "enum": [1, 3], "description": "Single- or three-phase supply. Per-phase readings use channels L1/L2/L3 with totals on main." },
+    "nominal_voltage":  { "type": "number", "description": "Volts, phase-to-neutral." },
+    "nominal_frequency":{ "type": "number", "description": "Hz." },
+    "main_breaker_a":   { "type": "number", "description": "Amps. Bounds any import-limit setpoint and sizes the incomer CT." },
+    "export_allowed":   { "type": "boolean", "description": "Whether the installation may export to the grid. When false, surplus generation goes to storage, then to opportunistic loads, then is curtailed — there is no export tariff to optimise against." },
+
+    "buses": {
+      "type": "array",
+      "description": "The electrical topology, coarse-grained. A bus is a group of circuits sharing a source — typically an inverter-backed 'essential' bus and an unbacked one. A device's `bus` field in its descriptor points here.",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "additionalProperties": false,
+        "properties": {
+          "id":      { "type": "string", "description": "e.g. \"essential\", \"non-essential\"." },
+          "label":   { "type": "string" },
+          "fed_by":  { "type": "string", "description": "Device id or source key that energises this bus, e.g. \"inverter-01\", \"grid\"." },
+          "backed":  { "type": "boolean", "description": "True if this bus stays live during a grid outage." }
+        }
+      }
+    },
+
+    "pv": {
+      "type": "object",
+      "description": "Array geometry — what a production forecast needs.",
+      "additionalProperties": false,
+      "properties": {
+        "kwp":     { "type": "number", "description": "Installed peak capacity, kW." },
+        "tilt":    { "type": "number", "description": "Degrees from horizontal." },
+        "azimuth": { "type": "number", "description": "Degrees, 180 = due south." },
+        "strings": { "type": "integer", "description": "Number of MPPT inputs; each publishes on its own channel." }
+      }
+    },
+
+    "storage": {
+      "type": "object",
+      "description": "Battery bank nameplate. USABLE capacity is measured, not declared — see battery.capacity_usable.",
+      "additionalProperties": false,
+      "properties": {
+        "nameplate_wh": { "type": "number", "description": "Rated energy, Wh." },
+        "chemistry":    { "type": "string", "examples": ["LFP", "NMC", "lead-acid"] },
+        "max_dod":      { "type": "number", "minimum": 0, "maximum": 1, "description": "Manufacturer's maximum depth of discharge, 0-1." },
+        "soc_floor":    { "type": "number", "minimum": 0, "maximum": 100, "description": "Default reserve floor in %, below which a controller must not plan to discharge." }
+      }
+    },
+
+    "inverter": {
+      "type": "object",
+      "description": "Which inverter is installed, and which adapter profile speaks to it.",
+      "additionalProperties": false,
+      "properties": {
+        "model":     { "type": "string", "description": "Canonical model key linking to a catalog entry, e.g. \"litharv.4k2-24\"." },
+        "profile":   { "type": "string", "description": "Adapter profile id, e.g. \"modbus-rtu:deye-sg04lp1\", \"voltronic-pip\", \"native:victron-venus\"." },
+        "rated_w":   { "type": "number", "description": "Continuous AC output rating." }
+      }
+    },
+
+    "genset": {
+      "type": "object",
+      "description": "Generator facts and the constraints that bound its use. A generator makes energy always available, which turns a feasibility question into a cost question — but only within these limits.",
+      "additionalProperties": false,
+      "properties": {
+        "device":            { "type": "string", "description": "Device id publishing the genset.* metrics." },
+        "rated_kva":         { "type": "number" },
+        "controller":        { "type": "string", "description": "Canonical model key, e.g. \"smartgen.hgm6120nc\"." },
+        "min_run_min":       { "type": "number", "description": "Minutes. Running a diesel for less wet-stacks it." },
+        "min_load_fraction": { "type": "number", "minimum": 0, "maximum": 1, "description": "Below this load factor the engine should not be run — schedule additional load alongside instead of shortening the run." },
+        "max_starts_per_day":{ "type": "integer" },
+        "curfew":            { "type": "array", "items": { "type": "string" }, "minItems": 2, "maxItems": 2, "description": "Local [from, to] quiet hours, e.g. [\"22:00\", \"06:00\"]. A start inside this window requires explicit human approval — never an autonomous decision." },
+        "tank_litres":       { "type": "number" },
+        "fuel_price_per_litre": { "type": "number" }
+      }
+    },
+
+    "tariff": {
+      "type": "object",
+      "description": "What energy costs, per source. genset_per_kwh is best left computed from measured litres per delivered kWh rather than assumed — it drifts as the engine ages.",
+      "additionalProperties": false,
+      "properties": {
+        "currency":       { "type": "string", "description": "ISO 4217, e.g. \"NGN\"." },
+        "import_per_kwh": { "type": "number" },
+        "export_per_kwh": { "type": "number" },
+        "genset_per_kwh": { "type": ["number", "string"], "description": "A number, or \"computed\" to derive it from fuel and generation history." },
+        "windows": {
+          "type": "array",
+          "description": "Time-of-use bands, if the tariff has them.",
+          "items": {
+            "type": "object",
+            "required": ["from", "to", "per_kwh"],
+            "additionalProperties": false,
+            "properties": {
+              "from":    { "type": "string", "description": "Local time, HH:MM." },
+              "to":      { "type": "string", "description": "Local time, HH:MM." },
+              "per_kwh": { "type": "number" },
+              "label":   { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+
+    "never_shed": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Device ids that no controller may switch off under any plan. AUTHORED BY A PERSON, not inferred and not writable by an agent — where everything is controllable, this list is the only thing between a bug and a dark house."
+    }
+  }
+}

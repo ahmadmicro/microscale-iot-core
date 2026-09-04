@@ -1,0 +1,28 @@
+# CANDIDATE — gate PASSES stock; register map from the VENDOR document, bench pending.
+model: srne.mppt               # SRNE MPPT solar charge controllers (ML/MC/XY families)
+class: Cat3                    # generation-side controller
+interface: modbus              # Modbus RTU over RS-485, 9600 8N1, FC03 read / FC06 write
+metrics: [battery.soc, battery.voltage, battery.current, battery.temperature,
+          pv.voltage, pv.current, pv.power, electrical.voltage, electrical.current,
+          electrical.active_power, inverter.temperature, device.relay]
+gate:
+  stock: PASS — SRNE publishes the Modbus protocol specification openly, and the controller
+    speaks it on RS-485 with no vendor software required.
+benchmark: TBD — the numbers come from the vendor's own table with worked examples, which is
+    the strongest starting point in the profile directory, but it has still not been read
+    against hardware.
+adapter: >-
+  adapters/profile_bridge.py --profile srne-mppt
+  (adapters/profiles/srne-mppt.yaml — status is unverified)
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - SCOPE: this is the CHARGE CONTROLLER register block (0100H onward). SRNE's HF-series
+    hybrid inverters expose it plus a separate AC/inverter block that protocol V1.7 does not
+    contain — a second document is needed for those.
+  - On an HF unit, connect to the RJ45 marked WIFI (RS-485 on pins 7 and 8), NOT the one
+    marked BMS.
+  - 0103H packs BOTH temperatures into one register (high byte controller, low byte battery),
+    and in each byte b7 is a sign flag with b0-b6 the magnitude — not two's complement.
+  - battery.current at 0102H is CHARGING current only, unsigned. Do not use this controller as
+    the source of truth for battery flow direction on a system that discharges; read that from
+    the BMS or the inverter block.

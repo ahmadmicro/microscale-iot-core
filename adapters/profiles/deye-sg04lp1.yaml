@@ -1,0 +1,96 @@
+# Deye SUN-*K-SG04LP1 / SG01LP1 single-phase hybrid — and Sunsynk, which is the same
+# hardware under a different badge. The most widely installed hybrid inverter in Nigeria.
+#
+# STATUS: unverified — the map is community-sourced and must be read against the inverter's
+# own display before it is trusted. See `provenance`.
+#
+# ██ REGISTER ADDRESSES DIFFER BETWEEN DEYE FAMILIES ██
+# This profile is for the SINGLE-PHASE LP1 range. On the three-phase SG04LP3/SG05LP3 the same
+# quantities live at completely different addresses — PV1 power is 186 here and 672 there. If
+# the readings look like nonsense, you are probably on the wrong family, not the wrong scale.
+# Copy this file, change the addresses, and give it its own name.
+
+model: deye.sun-sg04lp1
+device_class: inverter
+transport: modbus-rtu
+status: unverified
+provenance: >-
+  Register numbers from the kellerza/sunsynk sensor definitions
+  (https://kellerza.github.io/sunsynk/reference/definitions), the most actively maintained
+  community map for this family, cross-read against the kbialek/deye-inverter-mqtt discussion
+  of family-specific addressing. NOT from a Deye document — Deye does not publish one — and
+  NOT yet read against hardware.
+
+connection:
+  unit: 1
+  baudrate: 9600
+  parity: N
+  stopbits: 1
+  write_settle_s: 0.5
+
+maps:
+  state:
+    standby: 0
+    "off": 1
+    inverting: 2
+    grid: 3
+    fault: 4
+
+read:
+  # ── PV, one entry per MPPT ──────────────────────────────────────────────────
+  - { metric: pv.voltage, channel: mppt-1, register: 109, type: uint16, scale: 0.1, source: solar }
+  - { metric: pv.current, channel: mppt-1, register: 110, type: uint16, scale: 0.1, source: solar }
+  - { metric: pv.power,   channel: mppt-1, register: 186, type: uint16, source: solar }
+  - { metric: pv.voltage, channel: mppt-2, register: 111, type: uint16, scale: 0.1, source: solar }
+  - { metric: pv.current, channel: mppt-2, register: 112, type: uint16, scale: 0.1, source: solar }
+  - { metric: pv.power,   channel: mppt-2, register: 187, type: uint16, source: solar }
+
+  # ── battery — current and power are signed, positive = charging ─────────────
+  - { metric: battery.soc,     register: 184, type: uint16, source: battery }
+  - { metric: battery.voltage, register: 183, type: uint16, scale: 0.01, source: battery }
+  - { metric: battery.current, register: 191, type: int16,  scale: 0.01, source: battery }
+  - { metric: battery.power,   register: 190, type: int16,  source: battery }
+  # Deye reports temperatures offset by 1000 (raw 1000 = 0 °C). CONFIRM THIS FIRST: if the
+  # battery reads about -100 °C, the offset is missing on your firmware; if it reads ~1000,
+  # the scale is.
+  - { metric: battery.temperature, register: 182, type: uint16, scale: 0.1, offset: -100, source: battery }
+
+  # ── grid and load ───────────────────────────────────────────────────────────
+  - { metric: electrical.voltage,      channel: grid, register: 150, type: uint16, scale: 0.1, source: grid }
+  - { metric: electrical.frequency,    channel: grid, register: 79,  type: uint16, scale: 0.01, source: grid }
+  - { metric: electrical.active_power, channel: grid, register: 169, type: int16,  source: grid }
+  - { metric: electrical.active_power, channel: load, register: 178, type: int16 }
+
+  # ── inverter state and thermals ─────────────────────────────────────────────
+  - { metric: inverter.state,       register: 59, type: uint16, map: state }
+  - { metric: inverter.temperature, register: 91, type: uint16, scale: 0.1, offset: -100 }
+
+  # ── setpoints, read so a write can be confirmed ─────────────────────────────
+  # Grid charge is ONE BIT inside a word of flags at 232, so it is readable but not
+  # safely writable here — see the note below.
+  - { metric: inverter.grid_charge,         register: 232, type: uint16, bitmask: 0x01 }
+  - { metric: battery.charge_current_limit, register: 210, type: uint16 }
+  - { metric: battery.soc_floor,            register: 217, type: uint16 }   # shutdown capacity
+
+# write:
+#   ── ENABLE ONLY AFTER THE READ MAP IS CONFIRMED ON THE PHYSICAL UNIT ──
+#   - { metric: battery.charge_current_limit, register: 210, type: uint16 }
+#   - { metric: battery.soc_floor,            register: 217, type: uint16 }
+
+notes: |
+  DO NOT enable a write to register 232 (grid charge). It is a bit inside a word that also
+  carries other flags, so writing the whole register would clobber settings the profile does
+  not know about. A safe write needs read-modify-write, which the facade deliberately does not
+  do — a lost race there changes an inverter setting nobody asked for. Until then, grid
+  charging is expressed through the time-of-use blocks or set on the panel.
+
+  Not mapped, and why:
+    - pv.energy / electrical.energy — Deye's cumulative counters are 32-bit pairs whose
+      addresses vary most between firmware revisions. Add them once verified; a wrong counter
+      address poisons the historian's energy rollups, which is worse than having none.
+    - grid.available — derive downstream from the grid-channel voltage.
+    - Essential/load split — Deye computes it from three registers; the facade has no derived
+      expressions, and a sum of three unverified addresses is three chances to be wrong.
+
+  Sunsynk sells this hardware under its own name with the same map. If a Sunsynk unit differs,
+  fork this file rather than adding conditionals.

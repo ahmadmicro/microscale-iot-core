@@ -28,6 +28,43 @@ from typing import Any
 from .adapter import Adapter
 
 
+WORDS = {"float32": 2, "uint32": 2, "uint16": 1, "int16": 1}
+
+
+def word_count(vtype: str) -> int:
+    if vtype not in WORDS:
+        raise ValueError(f"unsupported register type {vtype!r} (use one of {sorted(WORDS)})")
+    return WORDS[vtype]
+
+
+def decode(regs: list[int], vtype: str) -> float | int:
+    """Registers -> a number. Shared by ModbusAdapter and the inverter profile transport,
+    so a register type means exactly one thing across the codebase."""
+    if vtype == "float32":
+        return struct.unpack(">f", struct.pack(">HH", *regs))[0]
+    if vtype == "uint32":
+        return (regs[0] << 16) | regs[1]
+    if vtype == "int16":
+        return struct.unpack(">h", struct.pack(">H", regs[0]))[0]
+    if vtype == "uint16":
+        return regs[0]
+    raise ValueError(f"unsupported register type {vtype!r}")
+
+
+def encode(value: float | int, vtype: str) -> list[int]:
+    """A number -> registers, for writing a setpoint. The inverse of `decode`."""
+    if vtype == "float32":
+        return list(struct.unpack(">HH", struct.pack(">f", float(value))))
+    if vtype == "uint32":
+        raw = int(value) & 0xFFFFFFFF
+        return [raw >> 16, raw & 0xFFFF]
+    if vtype == "int16":
+        return list(struct.unpack(">H", struct.pack(">h", int(value))))
+    if vtype == "uint16":
+        return [int(value) & 0xFFFF]
+    raise ValueError(f"unsupported register type {vtype!r}")
+
+
 class ModbusAdapter(Adapter):
     # --- declared by subclasses (with sensible meter defaults) ---
     modbus_unit: int = 1
@@ -64,20 +101,10 @@ class ModbusAdapter(Adapter):
         return readings
 
     def _read_point(self, extra: dict[str, Any]) -> float | int | None:
-        address = extra["register"]
         vtype = extra.get("type", "float32")
-        words = 2 if vtype in ("float32", "uint32") else 1
-        rr = self._mb.read_holding_registers(address=address, count=words,
+        rr = self._mb.read_holding_registers(address=extra["register"],
+                                             count=word_count(vtype),
                                              slave=self.modbus_unit)
         if rr.isError():
             return None
-        regs = rr.registers
-        if vtype == "float32":
-            raw: float | int = struct.unpack(">f", struct.pack(">HH", *regs))[0]
-        elif vtype == "uint32":
-            raw = (regs[0] << 16) | regs[1]
-        elif vtype == "int16":
-            raw = struct.unpack(">h", struct.pack(">H", regs[0]))[0]
-        else:  # uint16
-            raw = regs[0]
-        return raw * extra.get("scale", 1)
+        return decode(rr.registers, vtype) * extra.get("scale", 1)

@@ -24,9 +24,9 @@ expertise) · [commissioning a site](docs/installer-guide.md) (field tech) ·
 ## What's here
 
 ```
-schema/canonical/     the contract: metrics.yaml (FROZEN v1.0) + reading/device JSON Schemas
+schema/canonical/     the contract: metrics.yaml (v1.1, v1.0 frozen) + reading/command/device/site JSON Schemas
 sdk/iotcore/          adapter base (+ Modbus base, disk store-and-forward) — the reusable heart
-adapters/             simulator · Tasmota bridge · Zigbee2MQTT bridge · Orno WE-516 Modbus adapter
+adapters/             simulator · Tasmota · Zigbee2MQTT · Orno WE-516 · profile-driven inverter/battery bridge
 catalog/              qualified device catalog — one record per benched model (gate, quirks, sourcing)
 dashboard/            open, mobile-first PWA — validated declarative spec, live cards + history charts
 historian/            data platform: MQTT→TimescaleDB sink + read API with carbon rollups

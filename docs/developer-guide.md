@@ -24,8 +24,12 @@ ms/<site>/<device>/$online                       ← "true"/"false" (retained, L
 - Dimensions: `src` (grid/generator/solar/battery — carbon attribution on electrical readings)
   and `medium` (water/gas/steam/air — required on `flow.*` readings).
 - The metric registry is [`../schema/canonical/metrics.yaml`](../schema/canonical/metrics.yaml) —
-  **frozen at v1.0**. Adapters MUST convert to the canonical unit (registry rules at the top of
-  the file). JSON Schemas for envelope and descriptor live beside it; CI validates against them.
+  **frozen at v1.0, currently v1.1**. v1.1 is purely additive (storage, PV, inverter, grid and
+  genset-control metrics); no v1.0 metric changed unit or kind, and CI pins the whole v1.0 surface
+  so it cannot. Adapters MUST convert to the canonical unit (registry rules at the top of the
+  file). JSON Schemas live beside it and CI validates against them: `reading.envelope`,
+  `device-descriptor`, plus v1.1's `command.envelope` (with the `/ack` payload in `$defs`) and
+  `site` (the retained `ms/<site>/$site` model — topology, capacity, tariff, never-shed set).
 
 ## Writing a device adapter (path A — typed)
 

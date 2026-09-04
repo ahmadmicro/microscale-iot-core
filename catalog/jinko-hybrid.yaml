@@ -1,0 +1,30 @@
+# CANDIDATE — gate LIKELY PASS by OEM inheritance; unconfirmed. Read the notes before buying.
+model: jinko.hybrid            # JinkoSolar residential hybrid inverters (JKS-*-SG03LP1, SunTank)
+class: Cat3
+interface: modbus              # presumed, by OEM inheritance — see gate
+metrics: [as deye.sun-sg04lp1, if the OEM hypothesis holds]
+gate:
+  stock: >-
+    UNCONFIRMED, but likely PASS. Jinko is primarily a PANEL manufacturer — most "Jinko" sold
+    in Nigeria is modules, which have no telemetry and need no adapter. Their residential
+    hybrid inverter is a separate product line and is the only part relevant here.
+  oem_hypothesis: >-
+    The model designation JKS-(3.6-5)K-SG03LP1-EU uses Deye's own naming convention
+    (SG01LP1 / SG04LP1 / SG04LP3). Deye OEMs its residential hybrid platform to several
+    brands, so a Jinko hybrid is probably a badged Deye and probably answers the
+    deye-sg04lp1 profile with, at most, a family adjustment.
+  resolve_by: |
+    python -m adapters.profile_bridge --identify --serial /dev/ttyUSB0
+    A high fit against deye-sg04lp1 confirms the hypothesis in about a minute. If it fits,
+    fork the profile under the Jinko model name rather than aliasing — a shared file that
+    silently drifts apart is worse than two honest ones.
+benchmark: TBD
+adapter: try adapters/profiles/deye-sg04lp1.yaml first (see oem_hypothesis)
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - Do not confuse the product lines. Jinko PANELS are the common Nigerian purchase and are
+    outside this catalog entirely: a module is not an addressable device, and its output is
+    measured at the inverter or a CT, not read from the panel.
+  - Jinko ESS / SunTank pairs the hybrid with their own modular battery. If that battery is
+    present, it needs its own gate check — a battery that only talks to its matched inverter
+    over CAN gives us nothing directly, and SoC has to come from the inverter instead.

@@ -1,0 +1,63 @@
+# Pylontech lithium battery via the CONSOLE port — and Dyness, and the several clones that
+# answer the same protocol. The dominant lithium storage stack in this market alongside the
+# Felicity/Deye house brands.
+#
+# WHY THE CONSOLE PORT. A Pylontech wired to A/CAN for the inverter will not answer on
+# B/RS485 — the ports are mutually exclusive. The console port is separate and stays
+# available while the inverter keeps its own link, so reading here costs nothing and breaks
+# nothing. It is also inherently read-only: `pwr` reports, it does not set.
+#
+# RS-232 LEVELS, NOT TTL. The console needs a MAX3232-class transceiver between the battery
+# and the gateway. Wiring a bare USB-TTL adapter to it will not work and may not be harmless.
+#
+# STATUS: unverified — the response layout is stable and widely implemented, but column order
+# has shifted between firmware generations, so check the header row on first connection.
+
+model: pylontech.console
+device_class: battery
+transport: pylontech-console
+status: unverified
+provenance: >-
+  The `pwr` console table as parsed by the ESPHome pylontech component
+  (esphome.io/components/pylontech) and the community implementations it derives from.
+  Column indices below are for the common layout; not read against a specific pack.
+
+connection:
+  baudrate: 115200
+  timeout: 2.0
+
+maps:
+  base_state:
+    charging: Charge
+    discharging: Dischg
+    idle: Idle
+
+read:
+  # Columns of the `pwr` table for pack 1. Units on the wire are milli-: mV, mA, m°C.
+  - { metric: battery.voltage,     index: 1, scale: 0.001, source: battery }
+  # Curr is already signed the way the canonical metric wants it: negative = discharging.
+  - { metric: battery.current,     index: 2, scale: 0.001, source: battery }
+  - { metric: battery.temperature, index: 3, scale: 0.001, source: battery }
+  # Vhigh minus Vlow is the pack's cell spread — the number that says a pack is ageing
+  # unevenly long before its SoH does.
+  - { metric: battery.cell_imbalance, index: 7, minus_index: 6, scale: 0.001, source: battery }
+  - { metric: battery.soc,         index: 12, source: battery }        # "Coulomb", reported as "93%"
+  - { metric: battery.state,       index: 8, map: base_state }
+
+notes: |
+  MULTI-PACK BANKS. `pwr` returns one row per pack. Add a `pack:` to a read to select the row,
+  and give each pack its own channel:
+
+    - { metric: battery.soc, channel: pack-2, index: 12, pack: 2, source: battery }
+
+  Publish per-pack readings on channels and let the consumer aggregate. A bank-level SoC that
+  hides a single failing pack is exactly the number that makes an eight-hour promise wrong.
+
+  COLUMN INDICES STOP AT 12. The "Time" column further right contains a space (date and time),
+  which breaks positional splitting for everything after it. MosTempr and the B.V.St/B.T.St
+  status columns are therefore not mapped. Check the header row printed by `pwr` on first
+  connection and adjust the indices if your firmware orders them differently — this is the
+  single most likely thing to be wrong on a new pack.
+
+  Not mapped: battery.soh. The console does not report it directly, and deriving it from
+  cycle count would be a guess presented as a measurement.

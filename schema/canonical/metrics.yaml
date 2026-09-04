@@ -1,9 +1,11 @@
-# Canonical Telemetry Metric Registry — v1.0
+# Canonical Telemetry Metric Registry — v1.1
 # The stable contract for Microscale's IoT services (Layer 2 IP).
 #
-# STATUS: v1.0 FROZEN 2026-08-28 (git tag schema-v1.0). From here on, adding a metric is a
-# MINOR bump (1.1); changing any existing unit/kind is MAJOR. CI enforces the contract:
-# tests/test_schema.py validates envelopes and descriptors against the JSON Schemas.
+# STATUS: v1.0 FROZEN 2026-08-28 (git tag schema-v1.0). v1.1 adds the storage / generation /
+# genset-control metrics the home-energy management case needs. PURELY ADDITIVE: no v1.0 metric
+# changed unit or kind, so every v1.0 consumer keeps working unmodified. CI enforces both halves:
+# tests/test_schema.py validates envelopes and descriptors against the JSON Schemas AND pins the
+# whole v1.0 registry (unit + kind per metric) so a future edit cannot silently break the freeze.
 #
 # Rules:
 #  - Every adapter MUST convert readings to the metric's canonical `unit` before publishing.
@@ -11,7 +13,14 @@
 #    strings — so the schema stays reference-based, not hardcoded per jurisdiction/device.
 #  - `kind`: gauge (instantaneous), counter (monotonic cumulative), state (discrete/enum/bool).
 #  - Adding a metric is a MINOR version bump; changing a unit/kind is MAJOR (breaks consumers).
-version: "1.0"
+#  - QUOTE enum values that YAML 1.1 coerces: off/on/yes/no/true/false/none. Unquoted,
+#    `enum: [off, on]` parses as [False, True] and every string comparison against it fails.
+#    tests/test_schema.py::test_enum_values_survive_yaml_parsing enforces this.
+#  - SIGN CONVENTION: a bare power/energy metric is unsigned-by-convention — positive means power
+#    consumed AT the measured node. Directional quantities carry their own signed metric
+#    (battery.power) or a counter pair (electrical.energy / electrical.energy_export). Do NOT
+#    redefine the sign of an existing metric: that is the one genuinely MAJOR change available.
+version: "1.1"
 
 metrics:
   # ── Electrical (the core energy story; grid + generator) ───────────────────
@@ -24,6 +33,64 @@ metrics:
   electrical.frequency:      { unit: Hz,    kind: gauge,   category: electrical }
   electrical.energy:         { unit: W.h,   kind: counter, category: electrical }  # cumulative import
   electrical.energy_export:  { unit: W.h,   kind: counter, category: electrical }
+
+  # ── Storage (v1.1) ─────────────────────────────────────────────────────────
+  # A battery BANK, not a sensor's own cell — that stays `device.battery` (%).
+  # Charge/discharge is carried by the SIGN of battery.power / battery.current:
+  # positive = charging the bank, negative = discharging it.
+  battery.soc:               { unit: "%",   kind: gauge,   category: battery, range: [0, 100] }
+  battery.soh:               { unit: "%",   kind: gauge,   category: battery, range: [0, 100] }
+  battery.voltage:           { unit: V,     kind: gauge,   category: battery }
+  battery.current:           { unit: A,     kind: gauge,   category: battery }   # + = charging
+  battery.power:             { unit: W,     kind: gauge,   category: battery }   # + = charging
+  battery.temperature:       { unit: Cel,   kind: gauge,   category: battery }
+  battery.capacity_usable:   { unit: W.h,   kind: gauge,   category: battery }   # SoH/temp-derated
+  battery.cell_imbalance:    { unit: V,     kind: gauge,   category: battery }   # max cell − min cell
+  battery.cycles:            { unit: "1",   kind: counter, category: battery }
+  battery.energy_charged:    { unit: W.h,   kind: counter, category: battery }
+  battery.energy_discharged: { unit: W.h,   kind: counter, category: battery }
+  battery.state:             { unit: enum,  kind: state,   category: battery,
+                               enum: [idle, charging, discharging, fault] }
+  # setpoints — the actuators a controller needs to protect a reserve
+  battery.soc_floor:            { unit: "%", kind: gauge, category: battery, range: [0, 100], writable: true }
+  battery.charge_current_limit: { unit: A,   kind: gauge, category: battery, writable: true }
+
+  # ── PV array (v1.1) ────────────────────────────────────────────────────────
+  # Per-string readings use CHANNELS (mppt-1, mppt-2), not per-string metrics —
+  # the same mechanism the 3-phase meter uses for L1/L2/L3.
+  pv.power:                  { unit: W,     kind: gauge,   category: pv }
+  pv.voltage:                { unit: V,     kind: gauge,   category: pv }
+  pv.current:                { unit: A,     kind: gauge,   category: pv }
+  pv.energy:                 { unit: W.h,   kind: counter, category: pv }
+  pv.irradiance:             { unit: W/m2,  kind: gauge,   category: pv }
+
+  # ── Inverter / grid interface (v1.1) ───────────────────────────────────────
+  inverter.state:            { unit: enum,  kind: state, category: inverter,
+                               enum: ["off", standby, grid, inverting, bypass, fault] }
+  inverter.temperature:      { unit: Cel,   kind: gauge, category: inverter }
+  inverter.grid_charge:      { unit: bool,  kind: state, category: inverter, writable: true }
+  inverter.output_priority:  { unit: enum,  kind: state, category: inverter, writable: true,
+                               enum: [solar, solar_battery, solar_grid, grid] }
+  inverter.charge_priority:  { unit: enum,  kind: state, category: inverter, writable: true,
+                               enum: [solar, solar_grid, grid, "none"] }
+  grid.available:            { unit: bool,  kind: state, category: grid }   # mains present
+  grid.import_limit:         { unit: W,     kind: gauge, category: grid, writable: true }
+
+  # ── Genset control + engine health (v1.1; extends genset.state/run_hours) ──
+  # genset.command STARTS AN ENGINE. It gets the strictest handling in the stack:
+  # short ttl, mandatory ack, interlock against the changeover state, a cap on starts
+  # per day, and no autonomous path inside the site's quiet hours.
+  genset.command:            { unit: enum,  kind: state, category: genset, writable: true,
+                               enum: [stop, start, auto] }
+  genset.mode:               { unit: enum,  kind: state, category: genset,
+                               enum: ["off", manual, auto, test] }
+  genset.fault:              { unit: enum,  kind: state, category: genset,
+                               enum: ["none", warning, shutdown, fail_to_start] }
+  genset.load_fraction:      { unit: "1",   kind: gauge,   category: genset, range: [0, 1] }
+  genset.oil_pressure:       { unit: kPa,   kind: gauge,   category: genset }
+  genset.coolant_temp:       { unit: Cel,   kind: gauge,   category: genset }
+  genset.start_battery_voltage: { unit: V,  kind: gauge,   category: genset }
+  genset.starts:             { unit: "1",   kind: counter, category: genset }
 
   # ── Environment ────────────────────────────────────────────────────────────
   environment.temperature:   { unit: Cel,   kind: gauge, category: environment }
@@ -41,7 +108,7 @@ metrics:
   fuel.flow:                 { unit: L/h,   kind: gauge,   category: fuel }
   fuel.consumed:             { unit: L,     kind: counter, category: fuel }
   genset.run_hours:          { unit: h,     kind: counter, category: genset }
-  genset.state:              { unit: enum,  kind: state,   category: genset, enum: [off, running, fault] }
+  genset.state:              { unit: enum,  kind: state,   category: genset, enum: ["off", running, fault] }
 
   # ── Flow (water / gas / steam / compressed air) ────────────────────────────
   # Flow readings MUST carry a `medium` dimension in the envelope (water|gas|steam|air) —
@@ -60,7 +127,7 @@ metrics:
   production.rate:           { unit: /h,    kind: gauge,   category: production }
 
   # ── Device / control (the home-energy actuation case) ──────────────────────
-  device.relay:              { unit: enum,  kind: state, category: device, enum: [off, on], writable: true }
+  device.relay:              { unit: enum,  kind: state, category: device, enum: ["off", "on"], writable: true }
   device.online:             { unit: bool,  kind: state, category: device }
   device.rssi:               { unit: "dB[mW]", kind: gauge, category: device }
   device.battery:            { unit: "%",   kind: gauge, category: device, range: [0, 100] }

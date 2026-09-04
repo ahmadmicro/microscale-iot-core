@@ -1,0 +1,86 @@
+# Reference profile for the `modbus-rtu` transport — the SHAPE, not a vendor claim.
+#
+# This is deliberately not named after an inverter. Register maps for Deye, Sunsynk, SRNE and
+# Growatt are all community-sourced and differ by firmware; shipping invented register numbers
+# under a vendor's name would look authoritative and be wrong, which is worse than shipping
+# nothing. Write a real vendor profile from the manufacturer's document or a bench sweep, and
+# deposit a catalog entry alongside it.
+#
+# This file is exercised by tests/test_profile_bridge.py against a simulated Modbus server, so
+# the transport, scaling, enum mapping and setpoint read-back are all covered without hardware.
+
+model: reference.modbus-hybrid
+device_class: inverter
+transport: modbus-rtu
+status: reference        # neither verified nor a hypothesis — a fixture
+
+connection:
+  unit: 1
+  baudrate: 9600
+  parity: N
+  stopbits: 1
+  write_settle_s: 0.0
+
+maps:
+  # canonical value -> raw register value
+  state:
+    "off": 0
+    standby: 1
+    grid: 2
+    inverting: 3
+    bypass: 4
+    fault: 5
+  output_priority:
+    solar: 0
+    solar_battery: 1
+    solar_grid: 2
+    grid: 3
+
+read:
+  # PV, one entry per MPPT — per-string readings ride channels, not per-string metrics
+  - { metric: pv.voltage, channel: mppt-1, register: 10, type: uint16, scale: 0.1, source: solar }
+  - { metric: pv.current, channel: mppt-1, register: 11, type: uint16, scale: 0.1, source: solar }
+  - { metric: pv.power,   channel: mppt-1, register: 12, type: uint16, source: solar }
+  - { metric: pv.voltage, channel: mppt-2, register: 13, type: uint16, scale: 0.1, source: solar }
+  - { metric: pv.current, channel: mppt-2, register: 14, type: uint16, scale: 0.1, source: solar }
+  - { metric: pv.power,   channel: mppt-2, register: 15, type: uint16, source: solar }
+  - { metric: pv.energy,  register: 16, type: uint32, scale: 100, source: solar }   # 0.1 kWh -> W.h
+
+  # battery — power and current are SIGNED, positive = charging
+  - { metric: battery.soc,         register: 20, type: uint16, source: battery }
+  - { metric: battery.voltage,     register: 21, type: uint16, scale: 0.01, source: battery }
+  - { metric: battery.current,     register: 22, type: int16,  scale: 0.1,  source: battery }
+  - { metric: battery.power,       register: 23, type: int16,  source: battery }
+  - { metric: battery.temperature, register: 24, type: int16,  scale: 0.1,  source: battery }
+
+  # grid and load
+  - { metric: electrical.voltage,      channel: grid, register: 30, type: uint16, scale: 0.1, source: grid }
+  - { metric: electrical.frequency,    channel: grid, register: 31, type: uint16, scale: 0.01, source: grid }
+  - { metric: electrical.active_power, channel: grid, register: 32, type: int16,  source: grid }
+  - { metric: electrical.active_power, channel: load, register: 33, type: uint16 }
+  - { metric: grid.available,          register: 34, type: uint16 }        # bool metric: 0/1
+
+  # state + the setpoints a write reads back from
+  - { metric: inverter.state,               register: 40, type: uint16, map: state }
+  - { metric: inverter.temperature,         register: 41, type: int16, scale: 0.1 }
+  - { metric: inverter.grid_charge,         register: 50, type: uint16 }   # bool metric
+  - { metric: inverter.output_priority,     register: 51, type: uint16, map: output_priority }
+  - { metric: battery.charge_current_limit, register: 52, type: uint16 }
+  - { metric: battery.soc_floor,            register: 53, type: uint16 }
+
+write:
+  - { metric: inverter.grid_charge,         register: 50, type: uint16 }
+  - { metric: inverter.output_priority,     register: 51, type: uint16, map: output_priority }
+  - { metric: battery.charge_current_limit, register: 52, type: uint16 }
+  - { metric: battery.soc_floor,            register: 53, type: uint16 }
+
+notes: |
+  Adding a real vendor profile:
+    1. Get the register map — manufacturer document first, community map second, and mark the
+       profile `status: unverified` until it has been read against the inverter's own display.
+    2. Map only what you can confirm. A missing point is a gap; a wrong scale is a lie that
+       propagates into the historian and every plan built on it.
+    3. Confirm scaling against the LCD at two different operating points, not one — a factor-of-10
+       error hides at zero.
+    4. Enable `write:` last, one reversible setpoint at a time.
+    5. Deposit catalog/<model>.yaml with the gate result, the bench measurements and sourcing.

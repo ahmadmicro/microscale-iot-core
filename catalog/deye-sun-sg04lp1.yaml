@@ -1,0 +1,35 @@
+# CANDIDATE — gate PASSES stock via RS-485; register map community-sourced, bench pending.
+model: deye.sun-sg04lp1        # Deye SUN-*K-SG04LP1 single-phase hybrid (= Sunsynk, same hardware)
+aliases: [sunsynk.sg04lp1, deye.sg01lp1]
+class: Cat3                    # site source: PV + battery + grid interface, and setpoints
+interface: modbus              # Modbus RTU over RS-485, 9600 8N1, FC03
+metrics: [pv.power, pv.voltage, pv.current, battery.soc, battery.voltage, battery.current,
+          battery.power, battery.temperature, electrical.voltage, electrical.frequency,
+          electrical.active_power, inverter.state, inverter.temperature,
+          inverter.grid_charge, battery.charge_current_limit, battery.soc_floor]
+gate:
+  stock: PASS — plain Modbus RTU on the RS-485 terminal; no cloud, no vendor software, and no
+    dependence on the Wi-Fi logger stick. Use RS-485 as the data path and treat the stick as
+    absent — the two can contend for the same port.
+benchmark: TBD — read every point against the inverter's own display at two operating points
+    before trusting any scale, then measure PV and load power against a reference meter and
+    battery SoC against the BMS.
+adapter: >-
+  adapters/profile_bridge.py --profile deye-sg04lp1
+  (adapters/profiles/deye-sg04lp1.yaml — status is unverified, writes disabled)
+procurement: { supplier: TBD (widely stocked in Lagos), landed_unit_cost: TBD,
+               certification: TBD (SONCAP) }
+notes: |
+  - The most widely installed hybrid inverter in Nigeria, and Sunsynk sells the same hardware
+    under its own badge — one profile covers both.
+  - REGISTER ADDRESSES DIFFER BETWEEN DEYE FAMILIES. The shipped profile is for the
+    SINGLE-PHASE LP1 range; on three-phase SG04LP3/SG05LP3 the same quantities live elsewhere
+    (PV1 power is 186 here, 672 there). Wrong-looking readings usually mean the wrong family,
+    not the wrong scale.
+  - Temperatures are offset by 1000 (raw 1000 = 0 degC). Confirm before trusting: a battery
+    reading about -100 degC means the offset is missing on that firmware.
+  - Register 232 carries grid-charge as ONE BIT among other flags. It is readable but must not
+    be written whole — a safe write needs read-modify-write, which the facade deliberately
+    does not do.
+  - Deye publishes no protocol document; the map is community-sourced. See the profile's
+    `provenance` field for exactly where each number came from.
