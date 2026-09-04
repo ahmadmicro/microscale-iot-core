@@ -1,0 +1,67 @@
+# MARKET RECORD — not one device, but the badge-engineered tier of the Nigerian market.
+#
+# WHY THIS FILE EXISTS. A large share of inverters sold in Lagos carry brands that publish
+# nothing: no protocol document, no register map, often no manufacturer identity. Writing a
+# speculative profile for each would produce authoritative-looking files that are wrong. What
+# is genuinely reusable is the KNOWLEDGE that these are badges on a small number of OEM
+# platforms we already support, plus a repeatable procedure for finding out which.
+#
+# This is a gate record for a class of devices. Promote any brand to its own catalog entry the
+# moment a real unit has been identified on the bench.
+model: _class.nigeria-badge-brands
+class: Cat3
+interface: unknown             # that is the finding, not an omission
+adapter: >-
+  UNRESOLVED — adapters/profile_bridge.py once identified. Almost certainly an existing
+  profile (voltronic-axpert, deye-sg04lp1, must-pv18) rather than a new one; see
+  gate.resolve_by for the ten-minute procedure that decides which.
+
+brands:
+  itel:    { note: "itel Energy — phone-brand entrant, near-certainly a rebadged OEM platform" }
+  sako:    { note: "SAKO / SAKO E-SUN hybrid range, widely stocked" }
+  cworth:  { note: "Cworth Energy, widely stocked" }
+  haisic:  { note: "Haisic, common in the 3.5-5 kVA 24 V tier" }
+  felicity: { note: "Felicity Solar IVGM/IVEM — larger and better established than the rest;
+                     see `felicity` below, it has real leads" }
+
+gate:
+  stock: >-
+    UNRESOLVED for every brand above. None publishes a communication protocol, and no
+    community register map was found for any of them. This is NOT a fail — it is an
+    unanswered question, and the answer usually turns out to be a platform we support.
+  resolve_by: |
+    Ten minutes per unit, read-only, in this order:
+
+    1. python -m adapters.profile_bridge --probe --serial /dev/ttyUSB0
+       Answers the Voltronic/PIP question outright. A large share of this tier is PIP; if it
+       responds, adapters/profiles/voltronic-axpert.yaml probably works as-is.
+
+    2. python -m adapters.profile_bridge --identify --serial /dev/ttyUSB0
+       Tries every shipped Modbus profile and ranks the fit by whether the decoded values are
+       physically plausible. Narrows the field to one or two candidates.
+
+    3. If nothing fits, sweep by hand: slave ids 1 and 4, 2400/4800/9600/19200 8N1, holding
+       registers 0-300, and look for a word near 2300 (230.0 V) or 0-100 (SoC).
+
+    4. Whatever the outcome, deposit it: a new profile with `provenance`, or an aliased
+       existing one, plus a catalog entry for that brand.
+
+felicity:
+  note: >-
+    Felicity Solar deserves its own effort before being lumped in here — it is one of the
+    larger brands in this market and there ARE community integrations, they just did not
+    yield a register map from the sources consulted.
+  leads:
+    - github.com/dj-nitehawk/Felicity-Inverter-Monitor  (RS-232 Modbus, plus JK BMS over USB)
+    - github.com/partach/ha_felicity                    (Home Assistant integration)
+    - Felicity publishes an RS485/CAN protocol compatibility list for their BATTERY side,
+      which is a separate and possibly easier win than the inverter.
+  note_serial: >-
+    Reported baud differs by range — 2400 for T-REX-5/10, 9600 for T-REX-25/50. Some Felicity
+    models are PIP-family, so run --probe first.
+
+notes: |
+  The commercial read: this tier is where the volume is, and the brands change faster than any
+  catalog can track. The durable asset is not a profile per badge — it is the identification
+  workflow above plus a small set of OEM-platform profiles. Every badge resolved is a config
+  row, not a new adapter, which is the whole point of the profile facade.

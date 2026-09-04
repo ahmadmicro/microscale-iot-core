@@ -89,10 +89,34 @@ none has met its hardware, and that word is reserved for when one has.
 |---|---|---|
 | `deye-sg04lp1` | Deye SUN-*K-SG04LP1 / SG01LP1, and Sunsynk (same hardware) — the most widely installed hybrid in Nigeria | **unverified**, community map, writes disabled ([catalog](../../catalog/deye-sun-sg04lp1.yaml)) |
 | `voltronic-axpert` | The Axpert/PIP rebadge tree: MPPSolar, Mecer, Effekta, Easun, MUST, SKYMAX and local brands | **unverified**, documented family protocol, writes enabled |
+| `must-pv18` | MUST PV18 / PH18 / EP18 (PV1800, PH1800) | **unverified**, community reverse-engineered, no writes ([catalog](../../catalog/must-pv18.yaml)) |
 | `srne-mppt` | SRNE MPPT charge controllers, and the controller half of the HF hybrids | **unverified** — but from the **vendor's own** protocol document ([catalog](../../catalog/srne-mppt.yaml)) |
 | `pylontech-console` | Pylontech and Dyness lithium banks, via the read-only console port | **unverified** ([catalog](../../catalog/pylontech-console.yaml)) |
 | `litharv-4k2` | Litharv 4.2 kW / 24 V (Lagos-built) | **unverified** — a PIP *hypothesis*, writes disabled ([catalog](../../catalog/litharv-4k2-24.yaml)) |
 | `modbus-reference` | — | `reference` — the shape of a Modbus profile, and the test fixture |
+
+## Identifying an unknown brand
+
+Much of this market is badge-engineered: **itel, Sako, Cworth, Haisic** and a dozen others
+publish no protocol at all, and are near-certainly OEM platforms already covered here. Writing
+a speculative profile per badge would produce authoritative-looking files that are wrong. The
+reusable asset is the identification procedure — ten minutes per unit, entirely read-only:
+
+```bash
+# 1. is it the Voltronic/PIP family? A large share of this tier is.
+python -m adapters.profile_bridge --probe --serial /dev/ttyUSB0
+
+# 2. otherwise, rank every shipped Modbus profile by how physically plausible its
+#    decoded values are. Each profile is tried at ITS OWN baud rate and slave id.
+python -m adapters.profile_bridge --identify --serial /dev/ttyUSB0
+```
+
+`--identify` narrows eight candidate brands to one or two. Be clear about what it proves: a
+high fit means those registers returned numbers that look like an inverter. It does **not**
+mean the map is right — two vendors can share a plausible layout, and a scaling error stays
+plausible. The LCD decides. See
+[`catalog/_nigeria-badge-brands.yaml`](../../catalog/_nigeria-badge-brands.yaml) for the full
+procedure and the per-brand notes.
 
 ### Wanted, and deliberately absent
 
@@ -103,8 +127,15 @@ much of this market they unlock:
 - **Growatt SPF / SPH off-grid and hybrid.** Very widely sold here. The grid-tied MIN/MAC/MAX
   map is public, but the SPF series uses a completely different one to carry battery SoC and
   off-grid loads, and that document was not obtainable. Needs the vendor's *SPF* protocol PDF.
-- **Felicity Solar** inverters and their lithium batteries. No protocol document found at all.
-  Some models are PIP-family — try `voltronic-axpert` with `--probe` first.
+- **Felicity Solar** IVGM/IVEM. One of the larger brands here and the most worthwhile gap to
+  close. Two community integrations exist (`dj-nitehawk/Felicity-Inverter-Monitor`,
+  `partach/ha_felicity`) but neither yielded a register map from the sources consulted. Baud
+  differs by range (2400 on T-REX-5/10, 9600 on T-REX-25/50), and some models are PIP-family
+  — run `--probe` before assuming Modbus.
+- **Jinko hybrids.** Mostly a *panel* brand here, and panels need no adapter at all. Their
+  residential hybrid model designation (`JKS-…-SG03LP1`) follows Deye's naming, so it is
+  probably a badged Deye — `--identify` against `deye-sg04lp1` settles it in a minute. See
+  [`catalog/jinko-hybrid.yaml`](../../catalog/jinko-hybrid.yaml).
 - **Luminous** hybrids. Popular, but no open local protocol surfaced; likely a gate FAIL, which
   is itself worth recording in the catalog once confirmed.
 - **Deye three-phase (SG04LP3 / SG05LP3).** Same vendor, different addresses. A fork of the

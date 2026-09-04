@@ -1,0 +1,29 @@
+# CANDIDATE — gate PASSES stock via RS-485; map is community reverse-engineered, bench pending.
+model: must.pv18               # MUST Power PV18 / PH18 / EP18 (a.k.a. PV1800, PH1800)
+aliases: [must.pv1800, must.ph1800]
+class: Cat3
+interface: modbus              # Modbus RTU over RS-485 — note 19200 8N1, slave id 4
+metrics: [pv.voltage, pv.current, pv.power, battery.voltage, battery.current, battery.power,
+          battery.soc, electrical.voltage, electrical.active_power, inverter.temperature]
+gate:
+  stock: PASS — plain Modbus RTU on RS-485; no vendor cloud or software required.
+benchmark: TBD — read every point against the inverter's own display before trusting it.
+adapter: >-
+  adapters/profile_bridge.py --profile must-pv18
+  (adapters/profiles/must-pv18.yaml — status is unverified, no writes)
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - Serial defaults trip people up: 19200 baud and slave id 4, not 9600/1. If it reads
+    nothing, check those before assuming the wrong family.
+  - MUST uses a SEGMENTED register space: 15xxx is the solar charger, 25xxx the inverter,
+    44xxx the BMS block. These are literal addresses, not Modbus 4xxxx table offsets.
+  - battery.soc (44180) is only populated when a BMS is wired to the inverter over CAN.
+    Without one it reads 0, which is indistinguishable from a flat battery — verify before
+    any plan is allowed to depend on it.
+  - inverter.state is NOT mapped: register 25201 holds the work state but its enum values are
+    undocumented in every source consulted. Read it on a running unit in each mode, then add
+    the map.
+  - NO WRITES. The register space includes charger calibration coefficients; a mis-addressed
+    write there is not a settings change but a damaged charger profile.
+  - Some MUST models are Voltronic/PIP rather than Modbus. If this profile is silent, run
+    --probe before concluding the unit is broken.

@@ -71,14 +71,14 @@ def test_no_shipped_profile_claims_to_be_verified():
     """Nothing here has met its hardware yet. When one does, this test is what has to be
     consciously changed — which is the point."""
     unverified = [p.stem for p in SHIPPED if DeviceProfile.load(p).status == "unverified"]
-    assert set(unverified) == {"deye-sg04lp1", "litharv-4k2", "pylontech-console",
-                               "srne-mppt", "voltronic-axpert"}
+    assert set(unverified) == {"deye-sg04lp1", "litharv-4k2", "must-pv18",
+                               "pylontech-console", "srne-mppt", "voltronic-axpert"}
 
 
 def test_writes_are_disabled_on_the_riskiest_profiles():
     """Where the map is a guess, or a register is known to pack several settings, writes stay
     off until the read map has been confirmed on the unit."""
-    for name in ("litharv-4k2", "deye-sg04lp1"):
+    for name in ("litharv-4k2", "deye-sg04lp1", "must-pv18"):
         assert not DeviceProfile.load(name).writes, f"{name} must not write yet"
 
 

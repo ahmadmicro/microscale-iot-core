@@ -197,9 +197,11 @@ def test_enum_setpoint_writes_through_its_map(broker, observer, writable_inverte
                 json.dumps(schema.build_command("inverter.output_priority", "solar_grid",
                                                 cmd_id="c-2")), qos=1)
 
-    assert wait_for(
-        lambda: obs.env(f"{base}/main/inverter.output_priority")["v"] == "solar_grid", timeout=10)
+    # the ack is published AFTER the state, so wait on the ack — waiting on the state and
+    # then reading the ack is a race that passes most of the time
+    assert wait_for(lambda: obs.env(f"{base}/main/inverter.output_priority/ack"), timeout=10)
     assert obs.env(f"{base}/main/inverter.output_priority/ack")["ok"] is True
+    assert obs.env(f"{base}/main/inverter.output_priority")["v"] == "solar_grid"
 
 
 def test_bare_scalar_command_still_works(broker, observer, writable_inverter):
@@ -411,3 +413,61 @@ def test_pylontech_console_is_read_only():
     transport = PylontechConsoleTransport.__new__(PylontechConsoleTransport)
     with pytest.raises(CommandRefused):
         transport.write(WriteSpec(metric="battery.soc_floor"), 30)
+
+
+# ---- identifying an unknown, badge-engineered device ----
+
+def test_identify_ranks_the_profile_that_fits(modbus_inverter):
+    """The practical problem this solves: a market full of badges (itel, Sako, Cworth,
+    Haisic) that are almost always an OEM platform we already have a profile for."""
+    from iotcore.profile import DeviceProfile, identify
+
+    reference = DeviceProfile.load("modbus-reference")
+    reference.status = "unverified"          # `reference` profiles are skipped by identify
+    results = identify(tcp=f"localhost:{modbus_inverter}",
+                       profiles=[reference, DeviceProfile.load("deye-sg04lp1")])
+
+    assert results[0].profile.model == "reference.modbus-hybrid"
+    assert results[0].score > 0.9
+    assert results[0].plausible >= 15
+    # the decoded values come back so a human can judge, not just a number
+    assert results[0].readings[("battery.soc", "main")] == 78
+
+
+def test_identify_scores_down_a_map_that_does_not_fit(modbus_inverter):
+    """A wrong register map returns zeros and noise. It must not score like a right one."""
+    from iotcore.profile import DeviceProfile, identify
+
+    wrong = DeviceProfile.load("deye-sg04lp1")
+    (only,) = identify(tcp=f"localhost:{modbus_inverter}", profiles=[wrong])
+    assert only.score < 0.9
+
+
+def test_identify_survives_a_device_that_does_not_answer():
+    """Every profile is tried at its own baud rate and slave id, so failing to connect is a
+    normal outcome, not an error — it must be reported, not raised."""
+    from iotcore.profile import DeviceProfile, identify
+
+    results = identify(tcp="localhost:1", profiles=[DeviceProfile.load("must-pv18")])
+    assert results[0].score == 0.0
+    assert results[0].error or results[0].checked == 0
+
+
+def test_identify_ignores_non_modbus_profiles():
+    """Voltronic and console profiles are found by --probe, not by a register sweep."""
+    from iotcore.profile import DeviceProfile, identify
+
+    results = identify(tcp="localhost:1", profiles=[
+        DeviceProfile.load("voltronic-axpert"), DeviceProfile.load("pylontech-console")])
+    assert results == []
+
+
+def test_plausibility_bands_reject_nonsense():
+    from iotcore.profile import _is_plausible
+
+    assert _is_plausible("electrical.voltage", 230.1)
+    assert not _is_plausible("electrical.voltage", 23010)      # missing a 0.1 scale
+    assert _is_plausible("battery.soc", 78)
+    assert not _is_plausible("battery.soc", 7800)
+    assert _is_plausible("battery.power", -975)                # discharging is plausible
+    assert _is_plausible("inverter.state", "inverting")        # a decoded enum always is

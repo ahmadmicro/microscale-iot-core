@@ -436,6 +436,96 @@ TRANSPORT_CLASSES = {
 }
 
 
+# ── identification ────────────────────────────────────────────────────────────
+# This market runs on brands that publish nothing: itel, Sako, Cworth, Haisic and a dozen
+# more are badges on OEM platforms, and the platform is usually one we already have a profile
+# for. Rather than write a profile per badge, point the shipped profiles at the unknown unit
+# and see which one produces physically sensible numbers.
+
+# Bands a reading must fall in to be *physically plausible* for a 230 V single-phase site.
+# Deliberately wide: this rejects a wrong register map (which returns noise, zeros or wildly
+# scaled values), it does not certify a right one.
+PLAUSIBLE: dict[str, tuple[float, float]] = {
+    "electrical.voltage": (80, 500),
+    "electrical.frequency": (45, 65),
+    "electrical.current": (0, 600),
+    "electrical.active_power": (-40000, 40000),
+    "electrical.apparent_power": (0, 40000),
+    "battery.voltage": (8, 900),
+    "battery.current": (-600, 600),
+    "battery.power": (-40000, 40000),
+    "battery.soc": (0, 100),
+    "battery.temperature": (-30, 90),
+    "pv.voltage": (0, 1000),
+    "pv.current": (0, 60),
+    "pv.power": (0, 40000),
+    "inverter.temperature": (-30, 120),
+}
+
+
+@dataclass
+class Candidate:
+    """How well one profile explains what an unknown device is saying."""
+    profile: DeviceProfile
+    readings: dict[tuple[str, str], Any]
+    plausible: int
+    checked: int
+    error: str | None = None
+
+    @property
+    def score(self) -> float:
+        return self.plausible / self.checked if self.checked else 0.0
+
+
+def _is_plausible(metric: str, value: Any) -> bool:
+    if isinstance(value, str):                      # a mapped enum decoded to a real value
+        return True
+    if not isinstance(value, (int, float)):
+        return False
+    low, high = PLAUSIBLE.get(metric, schema.value_range(metric) or (-1e9, 1e9))
+    return low <= value <= high
+
+
+def identify(*, serial_port: str | None = None, tcp: str | None = None,
+             profiles: list[DeviceProfile] | None = None) -> list[Candidate]:
+    """Try each Modbus profile against an unknown device, ranked by plausibility.
+
+    Read-only, and worth being clear about what it can and cannot tell you: a high score
+    means a profile's registers returned numbers that look like an inverter. It does NOT mean
+    the map is right — two vendors can share a plausible-looking layout, and scaling errors
+    stay plausible. It narrows eight candidate brands to one or two, and then the LCD decides.
+    """
+    if profiles is None:
+        profiles = [DeviceProfile.load(p) for p in sorted(PROFILE_DIR.glob("*.yaml"))]
+
+    results: list[Candidate] = []
+    for profile in profiles:
+        if not profile.transport.startswith("modbus") or profile.status == "reference":
+            continue
+        try:
+            transport = ModbusTransport(profile, serial_port=serial_port, tcp=tcp)
+            if not transport.connect():
+                raise OSError("could not open the port")
+            raw = transport.read_all(profile.reads)
+        except Exception as exc:                    # a wrong baud rate is an expected outcome
+            results.append(Candidate(profile, {}, 0, 0, error=str(exc)))
+            continue
+
+        readings, plausible = {}, 0
+        for spec in profile.reads:
+            key = (spec.metric, spec.channel)
+            if key not in raw:
+                continue
+            value = ProfileAdapter._to_canonical(spec, raw[key])
+            if value is None:
+                continue
+            readings[key] = value
+            plausible += _is_plausible(spec.metric, value)
+        results.append(Candidate(profile, readings, plausible, len(readings)))
+
+    return sorted(results, key=lambda c: (c.score, c.checked), reverse=True)
+
+
 # ── the adapter ───────────────────────────────────────────────────────────────
 
 class ProfileAdapter(Adapter):
