@@ -26,7 +26,7 @@ expertise) · [commissioning a site](docs/installer-guide.md) (field tech) ·
 ```
 schema/canonical/     the contract: metrics.yaml (v1.1, v1.0 frozen) + reading/command/device/site JSON Schemas
 sdk/iotcore/          adapter base (+ Modbus base, disk store-and-forward) — the reusable heart
-adapters/             simulator · Tasmota · Zigbee2MQTT · Orno WE-516 · genset · profile-driven
+adapters/             simulator · Tasmota · Zigbee2MQTT · Shelly · Orno WE-516 · genset · profile-driven
                       inverter/battery bridge (one YAML per device family)
 catalog/              qualified device catalog — one record per benched model (gate, quirks, sourcing)
 dashboard/            open, mobile-first PWA — validated declarative spec, live cards + history charts

@@ -1,0 +1,33 @@
+# CANDIDATE — gate PASSES stock (native MQTT to your own broker); bench-eval pending.
+model: shelly.pro-3em          # Shelly Pro 3EM, DIN-rail 3-phase clamp meter (3x120 A CT)
+aliases: [shelly.pro-3em-400, shelly.pro-3em-3ct63]
+class: Cat3                    # whole-installation metering, non-invasive
+interface: mqtt                # Gen2 native MQTT — no polling, no vendor cloud
+metrics: [electrical.voltage (L1/L2/L3), electrical.current (L1/L2/L3 + total),
+          electrical.active_power (L1/L2/L3 + total), electrical.apparent_power,
+          electrical.power_factor, electrical.frequency,
+          electrical.energy, electrical.energy_export]
+gate:
+  stock: >-
+    PASS — speaks MQTT to your own broker out of the box, works standalone on the LAN, and
+    has a local web interface with no account required. Nothing here needs Shelly Cloud.
+benchmark: >-
+  TBD — 1% active-energy class on the nameplate; measure against a reference meter per the
+  SBE Cat-3 bench protocol. Also check CT orientation at commissioning, because the arrow
+  must point toward the load or every reading arrives negative.
+adapter: adapters/shelly_bridge.py (config row, profile em3)
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - WHY THIS ONE for whole-house consumption: split-core clamps mean a non-invasive retrofit.
+    Where the mains CAN be broken for a direct-connect meter, the Orno WE-516 is the more
+    accurate choice and already has an adapter — both publish the same canonical topics with
+    the same L1/L2/L3 channel convention, so a dashboard card does not care which is fitted.
+  - Size the CT at >=1.25x the main breaker: 63 A clamps for a 40-50 A main, 120 A for
+    63-100 A. The 400 A variant exists for larger services.
+  - ON THE DEVICE: enable MQTT and, ideally, "MQTT status notifications" (status_ntf). Without
+    it the bridge still works — it falls back to the events/rpc NotifyStatus stream, which is
+    on by default — but status notifications carry the full component.
+  - Stores 60 days of 1-minute history in non-volatile memory, which survives a gateway
+    outage independently of the edge spool. Not yet harvested by the bridge; worth doing.
+  - Gen2 reports energy in Wh, which IS the canonical unit. Gen1 devices report watt-MINUTES
+    and are deliberately NOT supported by this bridge.

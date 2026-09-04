@@ -1,0 +1,24 @@
+# CANDIDATE — gate PASSES stock (native MQTT to your own broker); bench-eval pending.
+model: shelly.plus-1pm         # Shelly Plus 1PM — relay + metering (Gen2)
+aliases: [shelly.pro-1pm, shelly.pro-2pm, shelly.plus-2pm, shelly.plug-s-g3,
+          shelly.pm-mini-g3]
+class: Cat2                    # circuit/appliance actuator with metering
+interface: mqtt                # Gen2 native MQTT + JSON-RPC for writes
+metrics: [device.relay, electrical.active_power, electrical.voltage, electrical.current,
+          electrical.frequency, electrical.energy, environment.temperature]
+gate:
+  stock: PASS — local MQTT and local RPC; no cloud account, no vendor hub.
+benchmark: TBD (power/energy vs reference meter; relay latency and confirmation time)
+adapter: adapters/shelly_bridge.py (config row, profile switch, relay true)
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - Writes go out as JSON-RPC on <prefix>/rpc and the device REPLIES on <src>/rpc. That
+    reply is a genuine device-level acknowledgement, so a relay write here is confirmed by
+    the hardware and becomes a canonical /ack — better than the optimistic echo most
+    families allow. State itself is never echoed; it comes from the next status notification.
+  - The 2PM's two outputs are two DIFFERENT circuits: give each its own canonical channel in
+    the config, or every rollup downstream silently adds them together.
+  - Wi-Fi, so it needs the site AP on the essential bus to survive an outage — unlike the
+    Zigbee alternatives, which keep their mesh on battery-backed routers.
+  - Reports its own internal temperature, which is a genuinely useful early warning on a
+    relay switching an inductive load close to its rating.

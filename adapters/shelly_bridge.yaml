@@ -1,0 +1,73 @@
+# Shelly Gen2/Gen3 bridge config — ONE ROW PER DEVICE, no code (path B).
+#
+# Shelly devices speak MQTT to your own broker, so there is nothing to poll and no vendor
+# cloud in the path. Set each device's MQTT server to this broker and give it a topic prefix;
+# that prefix is the `topic:` below.
+#
+# ON THE DEVICE, before it will work well:
+#   - MQTT enabled, pointed at this broker.
+#   - "MQTT status notifications" (status_ntf) ON. Without it you still get readings — the
+#     bridge falls back to the events/rpc NotifyStatus stream, which is on by default — but
+#     status notifications carry the full component and are the better source.
+#   - "MQTT control" is NOT required: writes go out as JSON-RPC, which is always available.
+
+broker:
+  host: localhost
+  port: 1883
+
+site: habeeb-lagos
+
+# Where devices send their RPC replies. Those replies are a genuine device-level
+# acknowledgement, so a relay write is confirmed by the hardware and becomes a canonical /ack.
+rpc_src: ms-shelly-habeeb-lagos
+
+devices:
+  # ── the whole-house clamp meter ────────────────────────────────────────────
+  # Pro 3EM with three split-core CTs. Per-phase readings publish on L1/L2/L3 and the
+  # totals on main — the same convention the Orno Modbus meter uses, so a dashboard card
+  # binds identically whichever meter is installed.
+  main-clamp:
+    topic: shellypro3em-a4e57cb2d1f0
+    model: shelly.pro-3em
+    profile: em3
+    source: grid
+
+  # ── a single-phase site: one clamp on the incomer, one on the inverter output ──
+  # A two-channel EM measures two DIFFERENT circuits, so each component gets its own
+  # canonical channel. Leaving both on `main` would silently add them together downstream.
+  # incomer:
+  #   topic: shellypro-em50-b1c2d3
+  #   model: shelly.pro-em50
+  #   profile: em1
+  #   source: grid
+  #   channels: { 0: grid, 1: load }
+
+  # ── switchable loads ───────────────────────────────────────────────────────
+  water-heater:
+    topic: shellyplus1pm-7c87ce6a1b20
+    model: shelly.plus-1pm
+    profile: switch
+    source: grid
+    relay: true
+
+  # A two-channel relay: each output is its own circuit, so name both channels.
+  # db-2:
+  #   topic: shellypro2pm-aabbccddeeff
+  #   model: shelly.pro-2pm
+  #   profile: switch
+  #   source: grid
+  #   relay: true
+  #   channels: { 0: pump, 1: borehole }
+
+  # ── metering without a relay ───────────────────────────────────────────────
+  # pv-feed:
+  #   topic: shellypmmini-112233
+  #   model: shelly.pm-mini-g3
+  #   profile: pm1
+  #   source: solar
+
+# `exclude:` withholds a metric for one device — use it when a reading is present but not
+# trustworthy on that unit, rather than publishing a plausible-looking number into history.
+#
+# NOT SUPPORTED: Gen1 devices (the original Shelly EM/3EM/1PM). They use a different topic
+# scheme and report energy in watt-MINUTES, so these maps would be wrong by a factor of 60.
