@@ -1,3 +1,6 @@
+# SUPERSEDED for the Habeeb build — see catalog/deye-sun-sg04lp1.yaml.
+# Kept as a market record: Litharv is a real Lagos manufacturer and this entry is the
+# research someone else would otherwise repeat. Revisit if they publish a protocol.
 # CANDIDATE — gate UNRESOLVED. Protocol not yet identified; profile is a hypothesis.
 model: litharv.4k2-24          # Litharv 4.2 kW / 24 V hybrid inverter
 class: Cat3                    # site source: PV + battery + grid interface, and setpoints

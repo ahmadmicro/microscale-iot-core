@@ -19,6 +19,15 @@ adapter: >-
   (adapters/profiles/deye-sg04lp1.yaml — status is unverified, writes disabled)
 procurement: { supplier: TBD (widely stocked in Lagos), landed_unit_cost: TBD,
                certification: TBD (SONCAP) }
+selected_for: >-
+  The Habeeb build, replacing litharv.4k2-24. Chosen on DOCUMENTATION RISK rather than price:
+  Litharv publishes nothing at all, so its profile was a hypothesis that could only be settled
+  by probing a live inverter. Deye publishes no protocol document either, but its map is the
+  best-trodden in this market — thousands of installs behind an actively maintained community
+  library — and the profile is already written and validated here. If VENDOR documentation is
+  a hard requirement rather than a preference, Victron (MultiPlus-II + Cerbo GX) is the one
+  that genuinely has it, with a full local API and published Modbus, at roughly triple the
+  landed cost.
 notes: |
   - The most widely installed hybrid inverter in Nigeria, and Sunsynk sells the same hardware
     under its own badge — one profile covers both.
