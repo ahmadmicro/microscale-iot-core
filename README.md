@@ -32,7 +32,8 @@ catalog/              qualified device catalog — one record per benched model 
 dashboard/            open, mobile-first PWA — validated declarative spec, live cards + history charts
 historian/            data platform: MQTT→TimescaleDB sink + read API with carbon rollups
 firmware/micropython/ path-C device firmware: the canonical contract on ESP32 (+ example)
-deploy/               dev Mosquitto · EMQX · edge gateway · historian · cloud/ (the hosted service)
+deploy/               dev Mosquitto · EMQX · edge gateway · historian · cloud/ · matter-bridge/
+                      (Apple Home / Google Home / Alexa, where a command becomes a user hold)
 tools/                dashboard build/validate/theming · JWT minting · site onboarding
 tests/                schema contract + end-to-end suites for every adapter family (CI-run)
 ```

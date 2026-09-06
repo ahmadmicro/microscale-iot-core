@@ -1,0 +1,45 @@
+# Matter bridge — ONE ROW PER DEVICE you want in Apple Home, Google Home or Alexa.
+#
+# Pair the bridge ONCE from any of those apps and every device on it appears. Adding a device
+# later is a row here and a restart; the controller picks it up without re-pairing.
+#
+# WHAT THIS IS FOR. Those ecosystems are device-level worlds: they can express "turn off the
+# water heater" and have no slot for "make the batteries last eight hours". Devices come
+# through here; goals go to the HEM planner's own /ask endpoint (see microscale-hem).
+
+site: habeeb-lagos
+
+broker:
+  host: localhost
+  port: 1883
+  # username / password if the broker is EMQX — a bridge token, not a device one
+
+bridge:
+  name: Habeeb Home Energy       # what the ecosystem shows as the bridge
+  port: 5540
+  storage: .matter               # commissioning state; back this up or re-pairing is needed
+  # passcode / discriminator: leave the defaults unless running two bridges on one host
+
+devices:
+  # `state_topic` is the canonical device.relay point. Everything else — the hold topic, the
+  # endpoint's stable id — is derived from it, so there is one thing to keep right.
+  - id: heater
+    label: Water heater          # the name Siri will hear and say
+    state_topic: ms/habeeb-lagos/din-03/main/device.relay
+    power_topic: ms/habeeb-lagos/din-03/main/electrical.active_power
+    type: outlet                 # outlet | light
+
+  - id: aircon
+    label: Living room air conditioner
+    state_topic: ms/habeeb-lagos/din-05/main/device.relay
+    power_topic: ms/habeeb-lagos/din-05/main/electrical.active_power
+    hold_minutes: 180            # how long "Hey Siri, turn on the A/C" lasts before lapsing
+
+  - id: lighting
+    label: Lighting
+    state_topic: ms/habeeb-lagos/din-01/main/device.relay
+    type: light
+
+# DO NOT expose a load that must never be shed as something a guest can switch off from a
+# phone. The kernel will refuse to shed it, but nothing stops a person — and Matter has no
+# idea which loads are protected.
