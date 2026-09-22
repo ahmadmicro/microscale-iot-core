@@ -2,6 +2,7 @@
   "name": "microscale-matter-bridge",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Exposes canonical microscale-iot-core devices to Apple Home, Google Home and Alexa over Matter",
   "main": "src/index.js",

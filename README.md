@@ -6,9 +6,18 @@ The compounding asset behind Microscale's IoT services line — one canonical sc
 a reusable adapter/bridge library, a qualified device catalog, a secured production broker
 profile, a data platform with carbon-aware rollups, and an open mobile dashboard.
 
-Proprietary — © Microscale Labs (see `LICENSE`). Clients receive a licence to use the schema,
-adapters, and their catalog benchmarks within their own platform; Microscale retains the library.
-The `dashboard/` may later be split out under an open licence as a differentiator.
+**Apache-2.0** — © Microscale Labs (see [LICENSE](LICENSE), [NOTICE](NOTICE)). Everything in this
+repository is open, deliberately: the canonical schema, the SDK, every adapter and bridge, the
+device catalog, the firmware, the dashboard, and the deployment recipes. Fork it, ship it in your
+own product, implement the contract in your own firmware — the patent grant is there so that a
+vendor emitting canonical topics has nothing to negotiate with us first. A contract only becomes
+a standard if it costs nothing to adopt.
+
+What is **not** open is our own hosted deployment: the credentials, per-client dashboard specs and
+site models, certificates, and backups of the Microscale cloud. None of that is in this repository
+— [`deploy/cloud/.gitignore`](deploy/cloud/.gitignore) is the real boundary, and it was drawn that
+way before this licence changed. The recipe for standing the stack up is here; the running service
+is the product.
 
 ## Documentation
 

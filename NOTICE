@@ -1,0 +1,15 @@
+Microscale iot-core
+Copyright 2025-2026 Microscale Labs
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+This product bundles third-party software under its own licence:
+
+  dashboard/vendor/mqtt.min.js — MQTT.js, Copyright (c) 2015-2016 MQTT.js
+  contributors and Copyright 2011-2014 by Adam Rudd, under the MIT Licence.
+  The minified build carries no banner, so its licence text is kept beside it
+  in dashboard/vendor/LICENSE-mqtt.md. https://github.com/mqttjs/MQTT.js
+
+  deploy/matter-bridge — depends on matter.js (Apache-2.0) and other npm
+  packages resolved at install time; their licences ship in node_modules
+  and are listed in package-lock.json. Nothing is vendored here.

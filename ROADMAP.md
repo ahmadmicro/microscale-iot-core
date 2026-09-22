@@ -3,8 +3,8 @@
 From the working slice to the Layer-2 asset and (only when pulled) the Layer-3 product. Sequenced so
 each phase is funded by, and deposits into, the two live engagements (SchimaticBlue energy/carbon
 platform; Habeeb home-energy PoC). Discipline from the scalability model applies throughout: every
-engagement adds ≥1 benchmarked catalog entry and ≥1 adapter; licence, don't assign; don't build
-Layer 3 off a hunch.
+engagement adds ≥1 benchmarked catalog entry and ≥1 adapter; open the library, sell the running
+service; don't build Layer 3 off a hunch.
 
 ## Phase 0 — Vertical slice ✅ DONE
 Canonical schema (v1.0 draft) · adapter SDK · 3-device simulator · mobile PWA · MQTT broker.
@@ -89,11 +89,17 @@ Harden the differentiator (the thing nobody ships cleanly: open + mobile + easy)
       EMQX ACL). The build FAILS on unknown card types/metrics, wrong-site topics, or writes to
       non-writable metrics — verified end-to-end in a headless browser (live cards, chart page,
       relay round trip, role filtering).*
-- [ ] Decide open-source split of `dashboard/` (MIT) vs. proprietary core.
+- [x] Decide open-source split of `dashboard/` vs. proprietary core.
+      *Decided against a split: **Apache-2.0 on the whole repository**, `dashboard/` included. A
+      canonical contract that other vendors are supposed to implement cannot also be the thing
+      they have to licence — the moat is the hosted service and the catalog's measured benchmarks,
+      not the source. See the licence note in [README.md](README.md).*
 
 ## Phase 5 — Layer 3 product (ONLY when pulled by repetition)
 Package the asset as "Plaid/Twilio for energy-monitoring hardware."
-- [ ] Adapter library + device catalog + SDK as a licensed/subscribed product.
+- [ ] Adapter library + device catalog + SDK as the **open** substrate, with the *hosted* service
+      (managed broker, historian, per-client dashboards, HEM planner) as the subscription. The
+      code being free is what gets it into other people's hardware; running it is what bills.
 - [ ] Curated China→Nigeria supply channel for vetted, non-cloud-locked devices.
 - **Guard (from the strategy doc):** do NOT build this off one client and a hunch. Two demand
   signals ≠ product-market fit. Ship it only after the adapter-reuse % is high across several
