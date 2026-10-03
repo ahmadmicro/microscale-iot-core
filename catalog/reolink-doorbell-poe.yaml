@@ -1,0 +1,19 @@
+# CANDIDATE — gate passes on vendor documentation (RTSP + ONVIF); bench-eval pending.
+model: reolink.doorbell-poe    # Reolink Video Doorbell (PoE)
+aliases: [reolink.doorbell-wifi]
+class: Cat1                    # video sensor endpoint (+ button event)
+interface: rtsp+onvif
+metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+gate:
+  stock: >-
+    PASS (documented) — RTSP/ONVIF locally like the rest of the Reolink range. Unusual for a
+    doorbell: Ring, Nest and most others are cloud-only and fail the gate.
+benchmark: TBD (button-press-to-event latency, two-way audio quality, chime compatibility)
+adapter: adapters/frigate_bridge.py (config row); button press via reolink_aio (ONVIF event support varies)
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - Prefer the PoE version: power and data on one cable, and it keeps working on the
+    essential bus during an outage.
+  - Portrait aspect ratio — set the dashboard tile and Frigate zones accordingly.
+  - The button press is the event that matters, and Frigate does not see it. It needs a small
+    reolink_aio reader and a canonical metric of its own — not yet built.

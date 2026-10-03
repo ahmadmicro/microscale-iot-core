@@ -1,0 +1,22 @@
+# CANDIDATE — gate passes on vendor documentation (RTSP + ONVIF + HTTP API); bench-eval pending.
+model: reolink.e1-zoom         # Reolink E1 Zoom — indoor pan/tilt, 5 MP, 3x optical, Wi-Fi
+aliases: [reolink.e1-pro, reolink.e1-outdoor]
+class: Cat1                    # video sensor endpoint
+interface: rtsp+onvif          # plus Reolink HTTP API for recordings / extras
+metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+gate:
+  stock: >-
+    PASS (documented) — RTSP, ONVIF and the HTTP API are all local; no cloud account needed at
+    any point (setup works from the desktop client on the LAN).
+benchmark: TBD (as tapo.c210, plus zoom usability)
+adapter: adapters/frigate_bridge.py (config row); reolink_aio for SD-card recording search/download
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - Newer firmware ships RTSP and ONVIF DISABLED: enable under Network > Advanced > Server
+    Settings before anything else. That is the most common "this camera has no RTSP" report.
+  - Streams: rtsp://<user>:<pass>@<ip>:554/h264Preview_01_main and .../h264Preview_01_sub.
+    ONVIF on 8000, HTTP API on 80/443, Baichuan (native) on 9000.
+  - On-camera SD recordings are reachable through the HTTP API / Baichuan, which reolink_aio
+    (the library behind the Home Assistant integration) already implements — the one piece
+    ONVIF does not give us.
+  - Dual-band Wi-Fi; 5 V supply on a protected outlet.

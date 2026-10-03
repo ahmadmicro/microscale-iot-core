@@ -1,0 +1,17 @@
+# CANDIDATE — gate passes on vendor documentation (RTSP + ONVIF + HTTP API); bench-eval pending.
+model: reolink.rlc-510a        # Reolink RLC-510A — outdoor bullet, 5 MP, PoE
+aliases: [reolink.rlc-520a, reolink.rlc-810a, reolink.rlc-811a, reolink.duo-2-poe]
+class: Cat1                    # video sensor endpoint
+interface: rtsp+onvif
+metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+gate:
+  stock: PASS (documented) — fully local, as reolink.e1-zoom.
+benchmark: TBD (night-image usability at 15 m, detection recall, power draw on PoE)
+adapter: adapters/frigate_bridge.py (config row); reolink_aio for SD recordings
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - The default outdoor camera: 802.3af PoE, so one cable from a switch on the essential bus.
+  - Aliases cover the range: 520A (dome, same sensor), 810A/811A (8 MP; 811A 5x zoom),
+    Duo 2 PoE (dual-lens panoramic for yards and car parks).
+  - 8 MP models encode the main stream in H.265 only — see the codecs rule in _class.cameras.
+  - Same RTSP/ONVIF-disabled-by-default trap and stream paths as reolink.e1-zoom.

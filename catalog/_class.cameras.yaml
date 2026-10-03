@@ -1,0 +1,76 @@
+# CLASS RECORD — the gate for IP cameras, and the rules that decide which ones we carry.
+#
+# WHY THIS FILE EXISTS. Cameras are the one device class where the market default is a vendor
+# cloud we cannot reach (UBox, most "4G solar" kits, every battery camera). The individual
+# entries below pass the gate; this record says what the gate IS, so a new model can be
+# judged in minutes rather than rediscovered per engagement.
+model: _class.cameras
+class: Cat1                    # video sensor endpoint
+interface: rtsp+onvif          # the gate itself; vendor APIs are optional extras
+adapter: >-
+  adapters/frigate_bridge.py — one path for every camera, not one adapter per brand: camera
+  RTSP -> go2rtc (bundled in Frigate; re-stream, WebRTC live view) -> Frigate (record, detect,
+  MQTT on the edge broker) -> frigate_bridge -> canonical. Deployed by deploy/edge, profile
+  `cameras`. Vendor APIs (Reolink HTTP/Baichuan, Hikvision ISAPI, Dahua CGI) only for what
+  ONVIF lacks: on-camera recordings, two-way audio, spotlight/siren, doorbell button.
+metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+metrics_note: >-
+  environment.occupancy is the person count (per camera on `main`, per zone on its channel) —
+  the same metric a PIR sensor feeds, so rooms roll up. security.* arrived in schema v1.2.
+  $online per camera comes from Frigate's per-role status, not a device.online reading.
+
+gate:
+  pass_if: |
+    All of, verified on a real unit with the vendor cloud account offline:
+    1. RTSP main + sub stream on the LAN.
+    2. ONVIF Profile S discovery (and PTZ through ONVIF, for pan/tilt models).
+    3. Credentials set locally — or set once via the vendor app and then never needed again.
+  fail_examples:
+    - UBox / UBIA and similar P2P-only cameras — the app works, but over a private relay.
+    - >-
+      Battery cameras of every brand (Reolink Argus/Go, Tapo C400/C420, Ring, Blink) — they
+      sleep between events and push to the vendor cloud. No always-on stream exists to pull.
+    - 4G-solar all-in-ones — same reason, plus carrier NAT.
+  probe: |
+    Five minutes per unit:
+    1. nmap -p 80,443,554,2020,8000,8554,8899,9000 <ip>
+    2. ffprobe rtsp://<user>:<pass>@<ip>:554/<path>   (per-entry paths below)
+    3. ONVIF Device Manager, or python -m onvif — confirm GetStreamUri and, if PTZ, ContinuousMove.
+    4. Pull the WAN cable from the site router and repeat 2. Still streaming = PASS.
+
+rules:
+  power: >-
+    PoE switch and the Frigate edge box on the essential bus / UPS, so recording survives the
+    outage — which is exactly when sites get broken into. Wi-Fi cameras need the AP on that bus
+    too, and their own 12 V adapters on a protected outlet.
+  wired_over_wifi: >-
+    Outdoor and anything business-critical is PoE: one cable for power and data, no Wi-Fi to
+    drop. Wi-Fi models are the residential tier only.
+  off_grid: >-
+    Never a battery or 4G-solar camera. Build the kit: wired PoE camera + PoE injector + small
+    solar/battery (or the site inverter) + 4G router running WireGuard/Tailscale outbound to the
+    cloud. Carrier NAT stops mattering and the camera stays a standard RTSP device.
+  codecs: >-
+    4K/8 MP main streams are usually H.265, which browsers will not play over WebRTC. Use the
+    sub stream for live dashboard tiles, the main stream for recording; transcode in go2rtc only
+    when a full-resolution live view is genuinely required (it costs real CPU).
+  isolation: >-
+    Cameras on their own VLAN with no internet route and no port-forwarding. Frigate is the
+    only thing that talks to them. Mandatory for Hikvision/Dahua; good practice for all.
+  edge_sizing: >-
+    ~4 cameras: Raspberry Pi 5 + Hailo-8L, or a mini PC + Coral. 8-16 cameras: Intel N100/N305
+    mini PC using OpenVINO for detection and QSV for decode.
+
+tiers:
+  residential_wifi: { brand: Tapo (TP-Link), entries: [tapo-c210, tapo-c320ws] }
+  prosumer_poe:     { brand: Reolink, entries: [reolink-e1-zoom, reolink-rlc-510a,
+                                                 reolink-rlc-823a, reolink-doorbell-poe] }
+  commercial:
+    brand: Hikvision / Dahua (and Imou, Dahua's consumer line)
+    entries: []                # promote models here once bench-evaluated
+    note: >-
+      Dominant in the Lagos installer channel — spares, technicians and SONCAP paths already
+      exist — and the deepest local APIs (ISAPI / CGI, ONVIF Profile G playback). Against: NDAA
+      Section 889 restriction (matters to US-linked clients and NGOs) and an uneven firmware
+      security record, hence the isolation rule above. Imou consumer models expose RTSP on most
+      but not all SKUs; check per model.

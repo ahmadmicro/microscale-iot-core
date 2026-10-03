@@ -1,0 +1,18 @@
+# CANDIDATE — gate passes on vendor documentation (RTSP + ONVIF incl. PTZ); bench-eval pending.
+model: reolink.rlc-823a        # Reolink RLC-823A — outdoor PTZ, 8 MP, 5x optical, PoE+
+class: Cat1                    # video sensor endpoint
+interface: rtsp+onvif
+metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+gate:
+  stock: PASS (documented) — fully local, PTZ exposed through ONVIF.
+benchmark: TBD (PTZ command latency, preset repeatability, detection recall while patrolling)
+adapter: adapters/frigate_bridge.py (config row); ONVIF PTZ in Frigate; reolink_aio for SD recordings
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - Needs PoE+ (802.3at), not plain PoE — check the switch's per-port budget, and the total
+    budget against the essential-bus inverter when several of these share a switch.
+  - H.265 main stream (8 MP); dashboard live view from the sub stream.
+  - Frigate autotracking works with ONVIF PTZ but fights the camera's own auto-tracking:
+    enable one, not both.
+  - Spotlight and siren are Reolink-API only, not ONVIF — writable later via reolink_aio if a
+    deterrence use case needs them.

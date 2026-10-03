@@ -1,0 +1,22 @@
+# CANDIDATE — gate passes on vendor documentation (RTSP + ONVIF); bench-eval pending.
+model: tapo.c210               # Tapo C210 — indoor pan/tilt, 3 MP, Wi-Fi
+aliases: [tapo.c200, tapo.c220, tapo.c110]   # C110: same stack, fixed lens
+class: Cat1                    # video sensor endpoint
+interface: rtsp+onvif
+metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+gate:
+  stock: >-
+    PASS (documented) — RTSP and ONVIF once a local "Camera Account" is set in the app
+    (Advanced Settings). Initial setup needs a TP-Link cloud account; streaming after that
+    does not. Confirm with the class probe, WAN unplugged.
+benchmark: TBD (stream uptime over 7 days, Frigate person-detection recall, PTZ latency)
+adapter: adapters/frigate_bridge.py (config row; Frigate + go2rtc in deploy/edge, profile cameras)
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - Streams: rtsp://<user>:<pass>@<ip>:554/stream1 (main), /stream2 (sub). ONVIF on port 2020.
+  - Pan/tilt works through ONVIF, so Frigate's PTZ controls and autotracking apply.
+  - Two-way audio through go2rtc's tapo:// source, which uses the cloud account password —
+    store it with the site secrets, not in the Frigate config.
+  - 2.4 GHz Wi-Fi only, 5 V USB power: put the adapter on a protected outlet.
+  - Some firmware releases have changed RTSP/ONVIF behaviour (a third-party compatibility
+    toggle on newer ones). Pin a known-good firmware in the bench record and disable auto-update.

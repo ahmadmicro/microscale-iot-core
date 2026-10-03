@@ -1,0 +1,19 @@
+# CANDIDATE — gate passes on vendor documentation (RTSP + ONVIF); bench-eval pending.
+model: tapo.c320ws             # Tapo C320WS — outdoor fixed, 2K, Wi-Fi + Ethernet
+aliases: [tapo.c310, tapo.c325wb, tapo.c510w]  # C510W: outdoor pan/tilt sibling
+class: Cat1                    # video sensor endpoint
+interface: rtsp+onvif
+metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+gate:
+  stock: >-
+    PASS (documented) — same Tapo stack as tapo.c210: local Camera Account, then RTSP/ONVIF
+    without the cloud.
+benchmark: TBD (night-image usability at 10 m, stream uptime, detection recall outdoors)
+adapter: adapters/frigate_bridge.py (config row; Frigate + go2rtc in deploy/edge, profile cameras)
+procurement: { supplier: TBD, landed_unit_cost: TBD, certification: TBD (SONCAP) }
+notes: |
+  - Streams and ONVIF port as tapo.c210.
+  - Has an Ethernet port: use it. Wi-Fi is the fallback, not the plan, outdoors.
+  - Powered by a 12 V adapter, NOT PoE — the outdoor run needs mains or a PoE splitter at the
+    camera. Where cable is being pulled anyway, the Reolink PoE tier is usually the better buy.
+  - IP66; check the cable gland seal on install, it is the usual water path.
