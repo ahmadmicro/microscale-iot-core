@@ -1,0 +1,5 @@
+# Frigate writes its database, model cache and backups into /config at runtime.
+# Only the template config is source.
+*
+!.gitignore
+!config.yml

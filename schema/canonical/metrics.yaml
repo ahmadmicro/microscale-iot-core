@@ -1,9 +1,10 @@
-# Canonical Telemetry Metric Registry — v1.1
+# Canonical Telemetry Metric Registry — v1.2
 # The stable contract for Microscale's IoT services (Layer 2 IP).
 #
 # STATUS: v1.0 FROZEN 2026-08-28 (git tag schema-v1.0). v1.1 adds the storage / generation /
-# genset-control metrics the home-energy management case needs. PURELY ADDITIVE: no v1.0 metric
-# changed unit or kind, so every v1.0 consumer keeps working unmodified. CI enforces both halves:
+# genset-control metrics the home-energy management case needs; v1.2 adds the security metrics
+# camera sites need. PURELY ADDITIVE: no v1.0 metric changed unit or kind, so every v1.0
+# consumer keeps working unmodified. CI enforces both halves:
 # tests/test_schema.py validates envelopes and descriptors against the JSON Schemas AND pins the
 # whole v1.0 registry (unit + kind per metric) so a future edit cannot silently break the freeze.
 #
@@ -20,7 +21,7 @@
 #    consumed AT the measured node. Directional quantities carry their own signed metric
 #    (battery.power) or a counter pair (electrical.energy / electrical.energy_export). Do NOT
 #    redefine the sign of an existing metric: that is the one genuinely MAJOR change available.
-version: "1.1"
+version: "1.2"
 
 metrics:
   # ── Electrical (the core energy story; grid + generator) ───────────────────
@@ -125,6 +126,14 @@ metrics:
   # ── Production / process ───────────────────────────────────────────────────
   production.count:          { unit: "1",   kind: counter, category: production }
   production.rate:           { unit: /h,    kind: gauge,   category: production }
+
+  # ── Security (v1.2) ────────────────────────────────────────────────────────
+  # Camera-derived readings (Frigate, via adapters/frigate_bridge.py). A person count is NOT
+  # here: it is environment.occupancy, whatever sensor produced it. Per-zone readings use
+  # CHANNELS named after the zone, not per-zone metrics.
+  security.motion:           { unit: bool,  kind: state, category: security }
+  security.vehicles:         { unit: "1",   kind: gauge, category: security }   # count in view
+  security.recording:        { unit: bool,  kind: state, category: security }   # recorder armed
 
   # ── Device / control (the home-energy actuation case) ──────────────────────
   device.relay:              { unit: enum,  kind: state, category: device, enum: ["off", "on"], writable: true }

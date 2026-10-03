@@ -1,0 +1,134 @@
+# Frigate config for the edge gateway — TEMPLATE. Written against Frigate 0.18; Frigate
+# validates this file at start and refuses unknown keys, so read the release notes before
+# bumping the image tag in docker-compose.yml.
+#
+# The join keys: camera names and zone names below must match adapters/frigate_bridge.yaml
+# (`name:` and `zones:`) exactly — they are how detections become canonical readings.
+#
+# Secrets: never in this file. Frigate substitutes {FRIGATE_*} env vars in mqtt, ffmpeg input
+# paths and onvif; go2rtc substitutes ${VAR} itself in stream URLs. Both come from .env.
+mqtt:
+  host: edge-broker              # the edge broker, NOT the cloud — snapshots are published here
+  port: 1883
+  topic_prefix: frigate          # = frigate_base in the bridge config
+  stats_interval: 60
+
+# Object detection. CPU works for 1-2 cameras at low fps; anything more needs an accelerator.
+# Pick ONE and map its device in docker-compose.yml (see docs.frigate.video, object detectors).
+detectors:
+  cpu:
+    type: cpu
+  # Intel N100/N305 mini PC (map /dev/dri/renderD128):
+  # ov:
+  #   type: openvino
+  #   device: GPU
+  # Raspberry Pi 5 + Hailo-8L (map /dev/hailo0):
+  # hailo:
+  #   type: hailo8l
+  #   device: PCIe
+
+# Recording: continuous footage kept briefly, anything with an alert or detection kept longer.
+# Size the disk for it: a 4 MP camera at 4 Mbit/s is ~43 GB/day of continuous recording.
+record:
+  enabled: true
+  continuous:
+    days: 2
+  motion:
+    days: 7
+  alerts:
+    retain:
+      days: 30
+      mode: motion
+  detections:
+    retain:
+      days: 14
+      mode: motion
+
+snapshots:
+  enabled: true
+  retain:
+    default: 14
+
+objects:
+  track: [person, car, motorcycle, truck]
+
+# One go2rtc stream per camera stream. Frigate reads its own restream on 127.0.0.1:8554, so
+# each camera is opened ONCE however many consumers (record, detect, dashboard WebRTC) there are.
+# Stream paths per model are in catalog/<model>.yaml.
+go2rtc:
+  streams:
+    front_gate:                  # Reolink RLC-510A
+      - rtsp://admin:${FRIGATE_REOLINK_PASSWORD}@192.168.20.11:554/h264Preview_01_main
+    front_gate_sub:
+      - rtsp://admin:${FRIGATE_REOLINK_PASSWORD}@192.168.20.11:554/h264Preview_01_sub
+    shop_floor:                  # Tapo C210 — camera account set in the Tapo app
+      - rtsp://${FRIGATE_TAPO_USER}:${FRIGATE_TAPO_PASSWORD}@192.168.20.21:554/stream1
+    shop_floor_sub:
+      - rtsp://${FRIGATE_TAPO_USER}:${FRIGATE_TAPO_PASSWORD}@192.168.20.21:554/stream2
+    rear_yard:                   # Reolink RLC-823A — 8 MP main stream is H.265
+      - rtsp://admin:${FRIGATE_REOLINK_PASSWORD}@192.168.20.13:554/Preview_01_main
+    rear_yard_sub:
+      - rtsp://admin:${FRIGATE_REOLINK_PASSWORD}@192.168.20.13:554/Preview_01_sub
+
+cameras:
+  front_gate:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/front_gate
+          input_args: preset-rtsp-restream
+          roles: [record]
+        - path: rtsp://127.0.0.1:8554/front_gate_sub
+          input_args: preset-rtsp-restream
+          roles: [detect]
+    detect:
+      width: 640                 # = the SUB stream's resolution; detecting on main wastes CPU
+      height: 360
+      fps: 5
+    zones:
+      # Placeholder shapes — redraw both in the Frigate UI on site, then copy them back here.
+      driveway:
+        coordinates: 0.05,0.55,0.60,0.55,0.60,1.0,0.05,1.0
+        objects: [car, motorcycle, truck]
+      pedestrian_gate:
+        coordinates: 0.65,0.50,0.95,0.50,0.95,1.0,0.65,1.0
+        objects: [person]
+
+  shop_floor:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/shop_floor
+          input_args: preset-rtsp-restream
+          roles: [record]
+        - path: rtsp://127.0.0.1:8554/shop_floor_sub
+          input_args: preset-rtsp-restream
+          roles: [detect]
+    detect:
+      width: 640
+      height: 360
+      fps: 5
+    objects:
+      track: [person]
+    onvif:                       # pan/tilt from the Frigate UI; Tapo serves ONVIF on 2020
+      host: 192.168.20.21
+      port: 2020
+      user: "{FRIGATE_TAPO_USER}"
+      password: "{FRIGATE_TAPO_PASSWORD}"
+
+  rear_yard:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/rear_yard
+          input_args: preset-rtsp-restream
+          roles: [record]
+        - path: rtsp://127.0.0.1:8554/rear_yard_sub
+          input_args: preset-rtsp-restream
+          roles: [detect]
+    detect:
+      width: 640
+      height: 360
+      fps: 5
+    onvif:                       # PTZ; leave the camera's OWN auto-tracking off (catalog note)
+      host: 192.168.20.13
+      port: 8000
+      user: admin
+      password: "{FRIGATE_REOLINK_PASSWORD}"

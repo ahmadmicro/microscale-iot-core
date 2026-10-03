@@ -24,9 +24,9 @@ ms/<site>/<device>/$online                       ← "true"/"false" (retained, L
 - Dimensions: `src` (grid/generator/solar/battery — carbon attribution on electrical readings)
   and `medium` (water/gas/steam/air — required on `flow.*` readings).
 - The metric registry is [`../schema/canonical/metrics.yaml`](../schema/canonical/metrics.yaml) —
-  **frozen at v1.0, currently v1.1**. v1.1 is purely additive (storage, PV, inverter, grid and
-  genset-control metrics); no v1.0 metric changed unit or kind, and CI pins the whole v1.0 surface
-  so it cannot. Adapters MUST convert to the canonical unit (registry rules at the top of the
+  **frozen at v1.0, currently v1.2**. v1.1 and v1.2 are purely additive (storage, PV, inverter,
+  grid and genset-control metrics; then camera-derived `security.*`); no v1.0 metric changed unit
+  or kind, and CI pins the whole v1.0 surface so it cannot. Adapters MUST convert to the canonical unit (registry rules at the top of the
   file). JSON Schemas live beside it and CI validates against them: `reading.envelope`,
   `device-descriptor`, plus v1.1's `command.envelope` (with the `/ack` payload in `$defs`) and
   `site` (the retained `ms/<site>/$site` model — topology, capacity, tariff, never-shed set).
@@ -71,6 +71,8 @@ Whole families are already covered by config-driven bridges — a new Tasmota or
 YAML row, not code: [`../adapters/tasmota_bridge.py`](../adapters/tasmota_bridge.py) and
 [`../adapters/zigbee2mqtt_bridge.py`](../adapters/zigbee2mqtt_bridge.py) (flags: `relay`,
 `power_metering`, `light`; the field maps at the top of each file are the translation contract).
+Cameras are a family too: [`../adapters/frigate_bridge.py`](../adapters/frigate_bridge.py) maps
+Frigate's detections for every RTSP/ONVIF camera (one row per camera, zones become channels).
 Write a new bridge only for a new *family* — follow the same shape: map native topics → canonical
 envelopes via `iotcore.schema.build_envelope`, never echo command state optimistically, republish
 availability to `$online`.

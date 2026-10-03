@@ -1,0 +1,38 @@
+# Frigate bridge config — ONE ROW PER CAMERA, no code (path B).
+# Frigate runs on the edge host (deploy/edge, profile `cameras`), records every camera and
+# publishes detections on frigate/#. Camera names and zones must match deploy/edge's
+# frigate config.yml exactly — they are the join key.
+broker:                        # canonical envelopes — the site broker / production EMQX
+  host: localhost
+  port: 1883
+source_broker:                 # where Frigate publishes — the edge broker, never the cloud
+  host: edge-broker
+  port: 1883
+
+site: acme-lagos
+frigate_base: frigate
+
+# Frigate label -> canonical metric; labels sharing a metric are summed per channel.
+# Omit to use the defaults (person -> occupancy; car/motorcycle/bus/truck -> vehicles).
+objects:
+  person: environment.occupancy
+  car: security.vehicles
+  motorcycle: security.vehicles
+  truck: security.vehicles
+
+cameras:
+  front-gate:
+    name: front_gate           # Frigate camera name
+    model: reolink.rlc-510a
+    area: perimeter
+    zones:                     # Frigate zone -> canonical channel on this device
+      driveway: driveway
+      pedestrian_gate: ped-gate
+  shop-floor:
+    name: shop_floor
+    model: tapo.c210
+    area: shop
+  rear-yard:
+    name: rear_yard
+    model: reolink.rlc-823a
+    area: perimeter

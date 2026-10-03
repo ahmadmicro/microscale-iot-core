@@ -46,3 +46,11 @@ def test_bridge_example_configs_load():
         cfg = yaml.safe_load(cfg_path.read_text())
         assert cfg["site"]
         assert cfg["devices"]
+
+
+def test_frigate_example_config_maps_only_known_metrics():
+    from adapters.frigate_bridge import DEFAULT_CONFIG
+    cfg = yaml.safe_load(DEFAULT_CONFIG.read_text())
+    assert cfg["site"] and cfg["cameras"]
+    for metric in cfg["objects"].values():
+        assert schema.is_metric(metric), metric

@@ -66,7 +66,7 @@ V1_0_WRITABLE = {"device.relay", "light.brightness", "light.color_temp", "light.
 # ---- registry sanity ----
 
 def test_registry_loads_and_is_wellformed():
-    assert schema.SCHEMA_VERSION == "1.1"
+    assert schema.SCHEMA_VERSION == "1.2"
     for metric in schema._METRICS:
         assert schema.canonical_unit(metric), metric
         assert schema.kind(metric) in ("gauge", "counter", "state"), metric
@@ -85,7 +85,19 @@ def test_v1_0_registry_is_frozen():
 def test_v1_1_is_purely_additive():
     added = set(schema._METRICS) - set(V1_0_METRICS)
     assert added, "v1.1 should add metrics"
-    assert {schema.category(m) for m in added} <= {"battery", "pv", "inverter", "grid", "genset"}
+    assert {schema.category(m) for m in added} <= {
+        "battery", "pv", "inverter", "grid", "genset",
+        "security",                                    # v1.2
+    }
+
+
+def test_security_metrics_leave_people_counting_to_occupancy():
+    """v1.2: a camera's person count is environment.occupancy, not a second security metric —
+    a room with a PIR sensor and a camera must roll up into one number."""
+    assert not schema.is_metric("security.person")
+    assert schema.canonical_unit("security.motion") == "bool"
+    assert schema.kind("security.vehicles") == "gauge"
+    assert not schema.is_writable("security.recording")
 
 
 def test_every_enum_metric_declares_its_values():

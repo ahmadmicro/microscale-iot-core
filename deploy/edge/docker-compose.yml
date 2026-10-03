@@ -3,6 +3,7 @@
 #
 #   docker compose --profile zigbee --profile tasmota up -d
 #   docker compose --profile modbus up -d
+#   docker compose --profile cameras up -d        # Frigate + go2rtc + frigate-bridge
 #
 # Site configs live in ./config/ (copied from adapters/*.yaml, broker host edited).
 # All services restart unless stopped and survive reboots — provisioning in README.md.
@@ -46,6 +47,55 @@ services:
       - ${RS485_ADAPTER:-/dev/ttyUSB0}:/dev/ttyUSB0
     volumes:
       - spool:/var/spool/iotcore    # store-and-forward across restarts/outages
+
+  # ── Cameras ───────────────────────────────────────────────────────────────
+  # Every camera that passes catalog/_class.cameras.yaml goes through Frigate, which bundles
+  # go2rtc (one connection per camera, re-streamed to record/detect/WebRTC). Frigate publishes
+  # on its own edge broker; frigate-bridge carries canonical readings upstream.
+  # Secrets (FRIGATE_*) come from .env beside this file — see README.md.
+  edge-broker:
+    image: eclipse-mosquitto:2
+    profiles: [cameras]
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    ports:
+      - "127.0.0.1:1884:1883"   # loopback only — for mosquitto_sub while commissioning
+
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:0.18.0   # config.yml is written against 0.18
+    profiles: [cameras]
+    restart: unless-stopped
+    shm_size: "512mb"           # enough for ~6 cameras detecting at 640x360; see Frigate docs
+    depends_on: [edge-broker]
+    env_file: [.env]
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ./frigate:/config                         # config.yml + Frigate's own database
+      - ${FRIGATE_MEDIA:-./media}:/media/frigate  # recordings: put this on the big disk
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs: { size: 1000000000 }
+    # Detector hardware — uncomment the one config.yml selects:
+    # devices:
+    #   - /dev/dri/renderD128:/dev/dri/renderD128   # Intel OpenVINO / QSV decode
+    #   - /dev/hailo0:/dev/hailo0                   # Raspberry Pi 5 + Hailo-8L
+    ports:
+      - "8971:8971"             # authenticated UI + API (TLS); 5000 is unauthenticated, never expose
+      - "8555:8555/tcp"         # WebRTC live view
+      - "8555:8555/udp"
+      # 8554 (RTSP restream) and 1984 (go2rtc API) are unauthenticated: leave them unpublished
+    environment:
+      TZ: Africa/Lagos
+
+  frigate-bridge:
+    build: { context: ../.., dockerfile: deploy/edge/Dockerfile }
+    profiles: [cameras]
+    restart: unless-stopped
+    depends_on: [edge-broker]
+    command: ["python", "-m", "adapters.frigate_bridge", "/config/frigate_bridge.yaml"]
+    volumes:
+      - ./config:/config:ro
 
 volumes:
   z2m-data:
