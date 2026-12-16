@@ -22,9 +22,14 @@ If you implement in C/ESP-IDF or Arduino instead of MicroPython, this checklist 
    **actual resulting state** — never echo optimistically.
 5. Authenticate to the production broker with a **device-role JWT**
    (`tools/mint_token.py device …`) as the MQTT password — the token only permits the device's
-   own subtree, which is your blast-radius containment if a device is compromised.
+   own subtree, which is your blast-radius containment if a device is compromised. Better: hold
+   a **device key** and trade it for a short-lived token, so the device can be revoked on its
+   own ([device-keys.md](device-keys.md)).
 
 The MicroPython module below implements 1–4; 5 is a constructor argument.
+
+**Arduino (ESP32, S3, C3):** [`../firmware/arduino/MicroscaleIoT/`](../firmware/arduino/MicroscaleIoT/README.md)
+implements all five, including device keys, over `wss://` on port 443.
 
 ## MicroPython quick start
 

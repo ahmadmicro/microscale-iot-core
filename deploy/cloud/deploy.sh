@@ -183,6 +183,7 @@ cmd_init() {
   jwt_secret="$(openssl rand -hex 32)"
   pg_password="$(openssl rand -hex 24)"
   api_token="$(openssl rand -hex 24)"
+  provision_token="$(openssl rand -hex 32)"
   sink_token="$(mint_service_token "$jwt_secret")"
 
   umask 077
@@ -198,6 +199,9 @@ cmd_init() {
     printf 'SINK_TOKEN=%s\n\n' "$sink_token"
     printf '# static ops credential for the read API (site dashboard JWTs work too)\n'
     printf 'API_TOKEN=%s\n\n' "$api_token"
+    printf '# issues and revokes device keys (POST /api/keys) — give it only to the server that\n'
+    printf '# provisions devices (Forge). Separate from API_TOKEN: minting is not reading.\n'
+    printf 'PROVISION_TOKEN=%s\n\n' "$provision_token"
     printf '# flipped to %s by `deploy.sh tls`\n' "$HTTPS_TEMPLATES"
     printf 'NGINX_TEMPLATE_DIR=./nginx/templates\n'
     if [ "$local_mode" = 1 ]; then

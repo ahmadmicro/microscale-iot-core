@@ -12,6 +12,8 @@ Endpoints (all JSON; optional bearer auth via API_TOKEN env):
                                               raw rows, or time_bucket aggregates
     GET /{site}/energy?device=&start=&end=&bucket=
                                               per-source energy + carbon scopes + fuel
+    POST /keys, GET /keys/{site}, DELETE /keys/{site}/{device}, POST /token
+                                              device keys (historian/provision.py)
 
 Carbon method: within each bucket, active-power samples are grouped by their `src` tag
 and each sample accounts for an equal share of the bucket (assumes steady sampling —
@@ -194,3 +196,9 @@ def energy(site: str, device: str, start: datetime | None = None,
     return {"site": site, "device": device, "start": start, "end": end, "bucket": bucket,
             "by_source_wh": by_src, "energy_counter_wh": counter,
             "fuel_scope1_litres": fuel}
+
+
+# device keys + the key -> short-lived broker token exchange (PROVISION_TOKEN, not API_TOKEN)
+from historian.provision import router as _provision_router  # noqa: E402
+
+app.include_router(_provision_router)

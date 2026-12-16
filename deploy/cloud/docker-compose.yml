@@ -60,6 +60,8 @@ services:
       PG_DSN: postgresql://postgres:${PG_PASSWORD}@timescaledb:5432/iotcore
       API_TOKEN: ${API_TOKEN:-}
       JWT_SECRET: ${JWT_SECRET}     # lets site-scoped dashboard JWTs read the API too
+      PROVISION_TOKEN: ${PROVISION_TOKEN:-}      # device keys (historian/provision.py); blank = off
+      DEVICE_TOKEN_TTL: ${DEVICE_TOKEN_TTL:-86400}
     depends_on: [timescaledb]
     restart: unless-stopped
 
