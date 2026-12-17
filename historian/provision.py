@@ -11,6 +11,22 @@ SHA-256 hash) and trades it for a short-lived device-role JWT:
     DELETE /keys/{site}/{device}    (PROVISION_TOKEN)  revoke that device's key
     POST /token                     (the device key)   -> {token, expires_in, site, device}
 
+Hub keys (`role: "hub"` on POST /keys) are for boxes that publish for devices that hold no key
+of their own — Zigbee, Thread and LoRa devices, or Home Assistant entities (docs/radios.md §2).
+The hub registers each child, and its token then covers its own topics and every child's:
+
+    POST   /hub/children                (hub's broker JWT) register a child -> fresh token
+    GET    /hub/children                (hub's broker JWT) the hub's own children
+    DELETE /hub/children/{child}        (hub's broker JWT) drop a child (left the network)
+    GET    /hubs/{site}/{hub}/children  (PROVISION_TOKEN) the owner's view
+    DELETE /hubs/{site}/{hub}/children/{child}  (PROVISION_TOKEN) the owner removes one
+
+The broker reads each client's ACL from its JWT and nothing else, so a child is covered from
+the hub's next token: registering or removing a child returns one, and the hub reconnects with
+it. A child id is unique in its site: never another device's key, never another hub's child.
+Revoking the hub's key ends its children's access with it (within DEVICE_TOKEN_TTL); the
+children stay registered, so replacing a hub's key does not mean pairing every device again.
+
 Revoking stops new tokens at once. A device already connected keeps its session until its
 current token expires (EMQX's JWT authenticator disconnects a client when `exp` passes), so
 DEVICE_TOKEN_TTL is the longest a revoked device can stay on the broker. Default 24 h.
@@ -36,7 +52,7 @@ router = APIRouter()
 # topic-safe ids: they become MQTT topic levels, so no '/', '+', '#', '$', spaces
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 # first path segments the API already uses; a site with one of these names would be shadowed
-RESERVED_SITES = {"keys", "token", "health", "authz"}
+RESERVED_SITES = {"keys", "token", "health", "authz", "hub", "hubs"}
 KEY_PREFIX = "msk_"
 
 DDL = """
@@ -53,7 +69,25 @@ CREATE TABLE IF NOT EXISTS device_keys (
 -- one live key per device; revoked keys stay for the audit trail
 CREATE UNIQUE INDEX IF NOT EXISTS device_keys_live
     ON device_keys (site, device) WHERE revoked_at IS NULL;
+-- 'device' publishes its own subtree; 'hub' also publishes for its registered children
+ALTER TABLE device_keys ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'device';
+CREATE TABLE IF NOT EXISTS hub_children (
+    site       text NOT NULL,
+    child      text NOT NULL,               -- device id in the site's topics
+    hub        text NOT NULL,               -- the hub key's device id
+    radio      text NOT NULL,               -- zigbee | thread | lora | ble | ha
+    address    text,                        -- IEEE / EUI-64 / DevEUI / HA entity id
+    model      text,
+    name       text,                        -- spoken name, set at pairing
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (site, child)
+);
+CREATE INDEX IF NOT EXISTS hub_children_hub ON hub_children (site, hub);
 """
+
+ROLES = ("device", "hub")
+# radio -> the prefix of a child id made from its radio address (docs/radios.md §2)
+RADIOS = {"zigbee": "zb", "thread": "th", "lora": "lora", "ble": "ble", "ha": "ha"}
 
 _ready = False
 
@@ -109,11 +143,49 @@ def device_acl(site: str, device: str) -> dict:
     return {"pub": [f"ms/{site}/{device}/#"], "sub": [f"ms/{site}/{device}/+/+/cmd"]}
 
 
-def mint_device_token(site: str, device: str, secret: str, ttl: int) -> str:
+def hub_acl(site: str, hub: str, children: list[str]) -> dict:
+    # the hub's own subtree, then each child's, exactly as a device holding its own key would
+    # get it; tools/mint_token.py's hub role must agree (tests/test_device_keys.py)
+    ids = [hub, *children]
+    return {"pub": [f"ms/{site}/{d}/#" for d in ids],
+            "sub": [f"ms/{site}/{d}/+/+/cmd" for d in ids]}
+
+
+def _max_children() -> int:
+    # every child adds two topic filters to the hub's JWT, which travels as the MQTT password
+    return int(os.environ.get("HUB_MAX_CHILDREN", "200"))
+
+
+def mint_device_token(site: str, device: str, secret: str, ttl: int,
+                      role: str = "device", children: list[str] | None = None) -> str:
     import jwt as pyjwt
     now = int(time.time())
-    return pyjwt.encode({"username": f"{site}.{device}", "acl": device_acl(site, device),
-                         "iat": now, "exp": now + ttl}, secret, algorithm="HS256")
+    acl = hub_acl(site, device, children or []) if role == "hub" else device_acl(site, device)
+    claims = {"username": f"{site}.{device}", "acl": acl, "iat": now, "exp": now + ttl}
+    if role == "hub":
+        # what /hub/children checks; device tokens carry no role, as before
+        claims.update(role="hub", site=site, device=device)
+    return pyjwt.encode(claims, secret, algorithm="HS256")
+
+
+def _children(cur, site: str, hub: str) -> list[str]:
+    cur.execute("SELECT child FROM hub_children WHERE site=%s AND hub=%s ORDER BY child",
+                (site, hub))
+    return [r["child"] for r in cur.fetchall()]
+
+
+def _token_reply(cur, site: str, device: str, role: str) -> dict:
+    secret = os.environ.get("JWT_SECRET")
+    if not secret:
+        raise HTTPException(status_code=503, detail="token service is not configured")
+    ttl = _ttl()
+    out = {"site": site, "device": device, "role": role, "username": f"{site}.{device}",
+           "expires_in": ttl}
+    children = None
+    if role == "hub":
+        children = out["children"] = _children(cur, site, device)
+    out["token"] = mint_device_token(site, device, secret, ttl, role, children)
+    return out
 
 
 class IssueRequest(BaseModel):
@@ -121,6 +193,7 @@ class IssueRequest(BaseModel):
     device: str
     label: str | None = None
     issued_by: str | None = None
+    role: str = "device"
     # an existing live key for the same device is an error unless the caller says to
     # replace it — reissuing silently would cut off a working device
     replace: bool = False
@@ -130,9 +203,18 @@ class IssueRequest(BaseModel):
 def issue_key(body: IssueRequest, authorization: str | None = Header(None)):
     _require_provisioner(authorization)
     site, device = _check_id("site", body.site), _check_id("device", body.device)
+    if body.role not in ROLES:
+        raise HTTPException(status_code=422, detail=f"role must be one of {', '.join(ROLES)}")
     ensure_schema()
     key = KEY_PREFIX + secrets.token_urlsafe(24)
     with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT hub FROM hub_children WHERE site=%s AND child=%s", (site, device))
+        held = cur.fetchone()
+        if held:
+            # two credentials for one topic subtree would let either speak for the other
+            raise HTTPException(status_code=409,
+                                detail=f"{site}/{device} is a child of hub {held['hub']}; "
+                                       f"remove it from the hub first")
         cur.execute("SELECT 1 FROM device_keys WHERE site=%s AND device=%s AND revoked_at IS NULL",
                     (site, device))
         if cur.fetchone():
@@ -142,10 +224,10 @@ def issue_key(body: IssueRequest, authorization: str | None = Header(None)):
                                            f"pass replace=true to revoke it and issue a new one")
             cur.execute("UPDATE device_keys SET revoked_at=now() "
                         "WHERE site=%s AND device=%s AND revoked_at IS NULL", (site, device))
-        cur.execute("INSERT INTO device_keys (key_hash, site, device, label, issued_by) "
-                    "VALUES (%s, %s, %s, %s, %s)",
-                    (_hash(key), site, device, body.label, body.issued_by))
-    return {"site": site, "device": device, "key": key,
+        cur.execute("INSERT INTO device_keys (key_hash, site, device, label, issued_by, role) "
+                    "VALUES (%s, %s, %s, %s, %s, %s)",
+                    (_hash(key), site, device, body.label, body.issued_by, body.role))
+    return {"site": site, "device": device, "role": body.role, "key": key,
             "token_url": "/api/token", "broker": "/mqtt"}
 
 
@@ -155,7 +237,7 @@ def list_keys(site: str, authorization: str | None = Header(None)):
     _check_id("site", site)
     ensure_schema()
     with _conn() as c, c.cursor() as cur:
-        cur.execute("SELECT device, label, issued_by, created_at, revoked_at, last_used_at "
+        cur.execute("SELECT device, role, label, issued_by, created_at, revoked_at, last_used_at "
                     "FROM device_keys WHERE site=%s ORDER BY device, created_at", (site,))
         return cur.fetchall()
 
@@ -182,9 +264,9 @@ class TokenRequest(BaseModel):
 @router.post("/token")
 def exchange(body: TokenRequest):
     """The device's call: key in, short-lived broker JWT out. 401 for an unknown or revoked
-    key — the device should then stop asking every few seconds (the library backs off)."""
-    secret = os.environ.get("JWT_SECRET")
-    if not secret:
+    key — the device should then stop asking every few seconds (the library backs off).
+    A hub's token also covers its registered children, listed in the reply."""
+    if not os.environ.get("JWT_SECRET"):
         raise HTTPException(status_code=503, detail="token service is not configured")
     key = (body.key or "").strip()
     if not key.startswith(KEY_PREFIX):
@@ -192,12 +274,135 @@ def exchange(body: TokenRequest):
     ensure_schema()
     with _conn() as c, c.cursor() as cur:
         cur.execute("UPDATE device_keys SET last_used_at=now() "
-                    "WHERE key_hash=%s AND revoked_at IS NULL RETURNING site, device",
+                    "WHERE key_hash=%s AND revoked_at IS NULL RETURNING site, device, role",
                     (_hash(key),))
         row = cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=401, detail="unknown or revoked device key")
-    ttl = _ttl()
-    return {"token": mint_device_token(row["site"], row["device"], secret, ttl),
-            "username": f"{row['site']}.{row['device']}",
-            "site": row["site"], "device": row["device"], "expires_in": ttl}
+        if not row:
+            raise HTTPException(status_code=401, detail="unknown or revoked device key")
+        return _token_reply(cur, row["site"], row["device"], row["role"])
+
+
+# --- hubs ------------------------------------------------------------------------------------
+
+def _require_hub(authorization: str | None) -> tuple[str, str]:
+    """The hub's own broker JWT, and its key still live — a revoked hub's unexpired token
+    can no longer change its children."""
+    secret = os.environ.get("JWT_SECRET")
+    if not secret:
+        raise HTTPException(status_code=503, detail="token service is not configured")
+    supplied = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
+    try:
+        import jwt as pyjwt
+        claims = pyjwt.decode(supplied, secret, algorithms=["HS256"])
+    except Exception:
+        raise HTTPException(status_code=401, detail="bad token")
+    if claims.get("role") != "hub":
+        raise HTTPException(status_code=403, detail="not a hub token")
+    site, hub = claims.get("site"), claims.get("device")
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT 1 FROM device_keys WHERE site=%s AND device=%s AND role='hub' "
+                    "AND revoked_at IS NULL", (site, hub))
+        if not cur.fetchone():
+            raise HTTPException(status_code=401, detail="this hub's key has been revoked")
+    return site, hub
+
+
+class ChildRequest(BaseModel):
+    radio: str
+    address: str | None = None     # IEEE / EUI-64 / DevEUI / HA entity id
+    child: str | None = None       # default: <radio prefix>-<last 6 hex of the address>
+    model: str | None = None
+    name: str | None = None
+
+
+def child_id(radio: str, address: str | None) -> str:
+    hexits = re.sub(r"[^0-9a-f]", "", (address or "").lower().removeprefix("0x"))
+    if len(hexits) < 6:
+        raise HTTPException(status_code=422,
+                            detail="give a child id, or a radio address with at least 6 hex digits")
+    return f"{RADIOS[radio]}-{hexits[-6:]}"
+
+
+@router.post("/hub/children", status_code=201)
+def add_child(body: ChildRequest, authorization: str | None = Header(None)):
+    site, hub = _require_hub(authorization)
+    if body.radio not in RADIOS:
+        raise HTTPException(status_code=422, detail=f"radio must be one of {', '.join(RADIOS)}")
+    child = _check_id("device", body.child) if body.child else child_id(body.radio, body.address)
+    if child == hub:
+        raise HTTPException(status_code=422, detail="a hub cannot be its own child")
+    with _conn() as c, c.cursor() as cur:
+        # serialise registrations for this site so the uniqueness checks cannot race
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"hub_children:{site}",))
+        cur.execute("SELECT 1 FROM device_keys WHERE site=%s AND device=%s AND revoked_at IS NULL",
+                    (site, child))
+        if cur.fetchone():
+            raise HTTPException(status_code=409,
+                                detail=f"{site}/{child} has a key of its own; pick another id")
+        cur.execute("SELECT hub FROM hub_children WHERE site=%s AND child=%s", (site, child))
+        row = cur.fetchone()
+        if row and row["hub"] != hub:
+            raise HTTPException(status_code=409,
+                                detail=f"{site}/{child} is a child of hub {row['hub']}")
+        if not row and len(_children(cur, site, hub)) >= _max_children():
+            raise HTTPException(status_code=409,
+                                detail=f"hub {hub} has {_max_children()} children, the most "
+                                       f"one token can carry; add a second hub")
+        # registering again (a re-pair, a hub restart) updates the details, never duplicates
+        cur.execute("INSERT INTO hub_children (site, child, hub, radio, address, model, name) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (site, child) DO UPDATE "
+                    "SET radio=EXCLUDED.radio, address=EXCLUDED.address, "
+                    "model=COALESCE(EXCLUDED.model, hub_children.model), "
+                    "name=COALESCE(EXCLUDED.name, hub_children.name)",
+                    (site, child, hub, body.radio, body.address, body.model, body.name))
+        return {"child": child, **_token_reply(cur, site, hub, "hub")}
+
+
+def _list(site: str, hub: str) -> list[dict]:
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT child, radio, address, model, name, created_at FROM hub_children "
+                    "WHERE site=%s AND hub=%s ORDER BY child", (site, hub))
+        return cur.fetchall()
+
+
+def _remove(site: str, hub: str, child: str, reply_token: bool) -> dict:
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("DELETE FROM hub_children WHERE site=%s AND hub=%s AND child=%s",
+                    (site, hub, child))
+        if not cur.rowcount:
+            raise HTTPException(status_code=404, detail=f"{child} is not a child of {hub}")
+        out = {"site": site, "hub": hub, "child": child, "removed": True,
+               # until the hub reconnects with a fresh token, the old one still covers it
+               "covered_until_at_most_s": _ttl()}
+        if reply_token:
+            out.update(_token_reply(cur, site, hub, "hub"))
+        return out
+
+
+@router.get("/hub/children")
+def hub_list_children(authorization: str | None = Header(None)):
+    return _list(*_require_hub(authorization))
+
+
+@router.delete("/hub/children/{child}")
+def hub_remove_child(child: str, authorization: str | None = Header(None)):
+    site, hub = _require_hub(authorization)
+    return _remove(site, hub, _check_id("device", child), reply_token=True)
+
+
+@router.get("/hubs/{site}/{hub}/children")
+def owner_list_children(site: str, hub: str, authorization: str | None = Header(None)):
+    _require_provisioner(authorization)
+    _check_id("site", site), _check_id("device", hub)
+    ensure_schema()
+    return _list(site, hub)
+
+
+@router.delete("/hubs/{site}/{hub}/children/{child}")
+def owner_remove_child(site: str, hub: str, child: str,
+                       authorization: str | None = Header(None)):
+    _require_provisioner(authorization)
+    _check_id("site", site), _check_id("device", hub), _check_id("device", child)
+    ensure_schema()
+    return _remove(site, hub, child, reply_token=False)

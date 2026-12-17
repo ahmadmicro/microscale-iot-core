@@ -81,9 +81,16 @@ children, so it needs a **hub role**:
   `ms/<site>/<hub>/#` **and** `ms/<site>/<child>/#` for the children it has registered, and
   subscribe to their `cmd` topics.
 - Children are registered by the hub (`POST /api/hub/children` with the hub's token: child id,
-  radio, model, radio address) and listed/removed by the owner. The ACL is checked at the broker
-  (EMQX `authz` endpoint already in `historian/api.py`), so a hub can never publish as a device
-  of another hub or another site.
+  radio, model, radio address) and listed/removed by the owner. The broker takes each client's
+  ACL from its JWT and nothing else, so the hub's token lists every child it has registered:
+  registering or removing one returns a fresh token and the hub reconnects with it. A hub can
+  never publish as a device it has not registered, a device of another hub, or another site.
+- **Built 17 Dec 2026** (`historian/provision.py`, `tests/test_device_keys.py`, live check in
+  `tests/test_emqx_acl.py`): a child id is unique in its site (never another hub's child, never a
+  device with its own key, and no key can be issued for a child's id); a revoked hub's unexpired
+  token cannot change children; replacing a hub's key keeps its children; at most 200 children a
+  hub (`HUB_MAX_CHILDREN`; a 200-child token is about 15 KB, checked on EMQX 5.8). A removed
+  child stays covered until the hub's next token, at most `DEVICE_TOKEN_TTL`.
 - Child ids: `<radio>-<last 6 hex of the radio address>` unless the owner renames it
   (e.g. `zb-3f9a1c`, `th-0a77e2`, `lora-00b41f`).
 - The existing edge-token path stays for boxes we install ourselves.

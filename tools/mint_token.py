@@ -9,6 +9,9 @@ no_match=deny).
 Roles:
   device    — a field device/adapter: publishes only its own subtree, subscribes only
               its own /cmd topics.
+  hub       — a radio hub (Zigbee/Thread/LoRa/Home Assistant): the device scope for itself
+              and for each child it publishes for (--children). Hubs normally get this from
+              their hub key (historian/provision.py), which keeps the child list current.
   edge      — an edge-gateway bridge process: full ms/<site>/# plus the native device
               namespaces it translates (tele/stat/cmnd for Tasmota, zigbee2mqtt/#).
   dashboard — a viewer: reads the whole site, writes only /cmd topics.
@@ -30,7 +33,13 @@ import time
 import jwt
 
 
-def acl_for(role: str, site: str, device: str | None) -> dict:
+def acl_for(role: str, site: str, device: str | None, children: list[str] | None = None) -> dict:
+    if role == "hub":
+        if not device:
+            raise SystemExit("--device is required for role 'hub'")
+        ids = [device, *(children or [])]
+        return {"pub": [f"ms/{site}/{d}/#" for d in ids],
+                "sub": [f"ms/{site}/{d}/+/+/cmd" for d in ids]}
     if role == "device":
         if not device:
             raise SystemExit("--device is required for role 'device'")
@@ -56,9 +65,10 @@ def acl_for(role: str, site: str, device: str | None) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Mint an EMQX JWT credential")
-    ap.add_argument("role", choices=["device", "edge", "dashboard", "service"])
+    ap.add_argument("role", choices=["device", "hub", "edge", "dashboard", "service"])
     ap.add_argument("--site", default="-", help="site id (not used by the service role)")
-    ap.add_argument("--device", help="device_id (device role only)")
+    ap.add_argument("--device", help="device_id (device and hub roles)")
+    ap.add_argument("--children", default="", help="hub role: comma-separated child device ids")
     ap.add_argument("--secret", default=os.environ.get("JWT_SECRET"),
                     help="the broker's JWT HMAC secret (default: $JWT_SECRET, which keeps "
                          "it out of the command line where ps can read it)")
@@ -70,7 +80,8 @@ def main() -> None:
     name = f"{args.site}.{args.device}" if args.device else f"{args.role}.{args.site}"
     claims = {
         "username": name,
-        "acl": acl_for(args.role, args.site, args.device),
+        "acl": acl_for(args.role, args.site, args.device,
+                       [c for c in args.children.split(",") if c]),
         "iat": int(time.time()),
         "exp": int(time.time()) + args.days * 86400,
     }

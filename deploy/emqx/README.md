@@ -10,6 +10,8 @@ Replaces the dev Mosquitto for hostile-network deployments. The security model
   authenticates the client and scopes it:
   - a **device** token publishes only `ms/<site>/<device>/#` and subscribes only its own
     `/cmd` topics — a compromised device cannot spoof another device or site;
+  - a **hub** token is a device token for the hub and for each child it has registered (its
+    Zigbee/Thread/LoRa devices); hubs get it from a hub key, which keeps the list current;
   - an **edge** token covers `ms/<site>/#` plus the native namespaces its bridges
     translate (`tele/stat/cmnd`, `zigbee2mqtt`);
   - a **dashboard** token reads `ms/<site>/#` and writes only `/cmd` topics — a stolen

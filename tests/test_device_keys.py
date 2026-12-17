@@ -61,6 +61,7 @@ def client(dsn, monkeypatch):
     provision._ready = False
     with psycopg.connect(dsn) as c:
         c.execute("DROP TABLE IF EXISTS device_keys")
+        c.execute("DROP TABLE IF EXISTS hub_children")
     return TestClient(app)
 
 
@@ -143,3 +144,166 @@ def test_ids_must_be_topic_safe(client):
 def test_garbage_keys_are_refused(client):
     for k in ["", "abc", "msk_", "msk_nope", "Bearer msk_x"]:
         assert client.post("/token", json={"key": k}).status_code == 401
+
+
+# --- hubs ------------------------------------------------------------------------------------
+
+def hub_token(client, site="forge-a1", hub="hub-01"):
+    key = issue(client, site=site, device=hub, role="hub").json()["key"]
+    t = client.post("/token", json={"key": key}).json()
+    return key, t
+
+
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_a_hub_key_mints_a_hub_token_covering_only_itself_until_it_has_children(client):
+    _, t = hub_token(client)
+    assert (t["role"], t["children"]) == ("hub", [])
+    claims = jwt.decode(t["token"], SECRET, algorithms=["HS256"])
+    assert claims["acl"] == {"pub": ["ms/forge-a1/hub-01/#"], "sub": ["ms/forge-a1/hub-01/+/+/cmd"]}
+    assert (claims["role"], claims["site"], claims["device"]) == ("hub", "forge-a1", "hub-01")
+    # a device token carries no role, so it can never pass as a hub
+    dkey = issue(client, device="plug-01").json()["key"]
+    dtok = client.post("/token", json={"key": dkey}).json()
+    assert dtok["role"] == "device" and "role" not in jwt.decode(dtok["token"], SECRET, algorithms=["HS256"])
+    assert client.post("/hub/children", json={"radio": "zigbee", "address": "0x00124b0029f3f9a1"},
+                       headers=bearer(dtok["token"])).status_code == 403
+
+
+def test_registering_a_child_returns_a_token_that_covers_it(client):
+    key, t = hub_token(client)
+    r = client.post("/hub/children", headers=bearer(t["token"]),
+                    json={"radio": "zigbee", "address": "0x00124B0029F3F9A1",
+                          "model": "TS011F", "name": "pump"})
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["child"] == "zb-f3f9a1" and body["children"] == ["zb-f3f9a1"]
+    acl = jwt.decode(body["token"], SECRET, algorithms=["HS256"])["acl"]
+    assert acl["pub"] == ["ms/forge-a1/hub-01/#", "ms/forge-a1/zb-f3f9a1/#"]
+    assert acl["sub"] == ["ms/forge-a1/hub-01/+/+/cmd", "ms/forge-a1/zb-f3f9a1/+/+/cmd"]
+    # the hub's next token from its key carries the child too
+    again = client.post("/token", json={"key": key}).json()
+    assert again["children"] == ["zb-f3f9a1"]
+    # registering again updates in place
+    r2 = client.post("/hub/children", headers=bearer(t["token"]),
+                     json={"radio": "zigbee", "address": "0x00124b0029f3f9a1"})
+    assert r2.status_code == 201 and r2.json()["children"] == ["zb-f3f9a1"]
+    listed = client.get("/hub/children", headers=bearer(t["token"])).json()
+    assert [(c["child"], c["model"], c["name"]) for c in listed] == [("zb-f3f9a1", "TS011F", "pump")]
+    assert client.get("/hubs/forge-a1/hub-01/children", headers=AUTH).json()[0]["child"] == "zb-f3f9a1"
+
+
+def test_child_ids_come_from_the_radio_address_or_are_given(client):
+    _, t = hub_token(client)
+    h = bearer(t["token"])
+    for radio, address, want in [("thread", "0A:77:E2:11:22:0a:77:e2", "th-0a77e2"),
+                                 ("lora", "70B3D57ED000B41F", "lora-00b41f")]:
+        assert client.post("/hub/children", headers=h,
+                           json={"radio": radio, "address": address}).json()["child"] == want
+    assert client.post("/hub/children", headers=h,
+                       json={"radio": "ha", "child": "kitchen-temp",
+                             "address": "sensor.kitchen_temperature"}).json()["child"] == "kitchen-temp"
+    for bad in [{"radio": "wifi", "address": "aabbccddeeff"}, {"radio": "zigbee", "address": "12"},
+                {"radio": "zigbee"}, {"radio": "zigbee", "child": "a/b"},
+                {"radio": "zigbee", "child": "hub-01"}]:
+        assert client.post("/hub/children", headers=h, json=bad).status_code == 422, bad
+
+
+def test_a_child_id_is_unique_in_its_site(client):
+    _, a = hub_token(client, hub="hub-a")
+    _, b = hub_token(client, hub="hub-b")
+    issue(client, device="plug-01")
+    child = {"radio": "zigbee", "address": "00124b0029f3f9a1"}
+    assert client.post("/hub/children", headers=bearer(a["token"]), json=child).status_code == 201
+    # another hub cannot take it over
+    r = client.post("/hub/children", headers=bearer(b["token"]), json=child)
+    assert r.status_code == 409 and "hub-a" in r.json()["detail"]
+    # nor can it shadow a device that has its own key
+    assert client.post("/hub/children", headers=bearer(b["token"]),
+                       json={"radio": "zigbee", "child": "plug-01"}).status_code == 409
+    # and a key cannot be issued for an id a hub holds
+    assert issue(client, device="zb-f3f9a1").status_code == 409
+    # the same id in another site is someone else's device
+    _, other = hub_token(client, site="forge-b2", hub="hub-a")
+    assert client.post("/hub/children", headers=bearer(other["token"]), json=child).status_code == 201
+
+
+def test_removing_a_child_takes_it_out_of_the_next_token(client):
+    key, t = hub_token(client)
+    h = bearer(t["token"])
+    for addr in ["aa0001", "aa0002"]:
+        client.post("/hub/children", headers=h, json={"radio": "zigbee", "address": addr})
+    r = client.delete("/hub/children/zb-aa0001", headers=h)
+    assert r.status_code == 200 and r.json()["children"] == ["zb-aa0002"]
+    assert r.json()["covered_until_at_most_s"] == 3600
+    assert client.delete("/hub/children/zb-aa0001", headers=h).status_code == 404
+    # the owner removes one through the provisioning token
+    assert client.delete("/hubs/forge-a1/hub-01/children/zb-aa0002",
+                         headers=AUTH).status_code == 200
+    assert client.post("/token", json={"key": key}).json()["children"] == []
+    # once removed, the id is free for a key of its own
+    assert issue(client, device="zb-aa0001").status_code == 201
+
+
+def test_a_revoked_hub_cannot_change_children_and_a_replaced_key_keeps_them(client):
+    _, t = hub_token(client)
+    client.post("/hub/children", headers=bearer(t["token"]),
+                json={"radio": "zigbee", "address": "aa0001"})
+    assert client.delete("/keys/forge-a1/hub-01", headers=AUTH).status_code == 200
+    # the old token is still unexpired, but the key behind it is gone
+    assert client.post("/hub/children", headers=bearer(t["token"]),
+                       json={"radio": "zigbee", "address": "aa0002"}).status_code == 401
+    assert client.get("/hub/children", headers=bearer(t["token"])).status_code == 401
+    new_key = issue(client, device="hub-01", role="hub").json()["key"]
+    assert client.post("/token", json={"key": new_key}).json()["children"] == ["zb-aa0001"]
+
+
+def test_hub_routes_need_a_hub_token_and_the_owner_routes_the_provisioning_token(client):
+    child = {"radio": "zigbee", "address": "aa0001"}
+    assert client.post("/hub/children", json=child).status_code == 401
+    assert client.post("/hub/children", json=child, headers=bearer("junk")).status_code == 401
+    forged = jwt.encode({"role": "hub", "site": "forge-a1", "device": "hub-01",
+                         "exp": int(time.time()) + 60}, "wrong-secret-0123456789abcdef0123", algorithm="HS256")
+    assert client.post("/hub/children", json=child, headers=bearer(forged)).status_code == 401
+    _, t = hub_token(client)
+    assert client.get("/hubs/forge-a1/hub-01/children", headers=bearer(t["token"])).status_code == 401
+    assert issue(client, device="x", role="admin").status_code == 422
+
+
+def test_a_hub_has_a_child_limit(client, monkeypatch):
+    monkeypatch.setenv("HUB_MAX_CHILDREN", "2")
+    _, t = hub_token(client)
+    h = bearer(t["token"])
+    for addr in ["aa0001", "aa0002"]:
+        assert client.post("/hub/children", headers=h,
+                           json={"radio": "zigbee", "address": addr}).status_code == 201
+    r = client.post("/hub/children", headers=h, json={"radio": "zigbee", "address": "aa0003"})
+    assert r.status_code == 409 and "second hub" in r.json()["detail"]
+    # re-registering an existing child is not a new one
+    assert client.post("/hub/children", headers=h,
+                       json={"radio": "zigbee", "address": "aa0002"}).status_code == 201
+
+
+def test_the_hub_acl_matches_mint_token_hub_role(client):
+    sys.path.insert(0, str(ROOT))
+    from historian.provision import hub_acl
+    from tools.mint_token import acl_for
+    assert hub_acl("s", "h", ["zb-1", "th-2"]) == acl_for("hub", "s", "h", ["zb-1", "th-2"])
+
+
+def test_a_live_table_from_before_hubs_upgrades_in_place(client, dsn):
+    # the shape deployed on 16 Dec: no role column, no hub_children
+    import hashlib
+    with psycopg.connect(dsn) as c:
+        c.execute("CREATE TABLE device_keys (key_hash text PRIMARY KEY, site text NOT NULL, "
+                  "device text NOT NULL, label text, issued_by text, "
+                  "created_at timestamptz NOT NULL DEFAULT now(), revoked_at timestamptz, "
+                  "last_used_at timestamptz)")
+        c.execute("INSERT INTO device_keys (key_hash, site, device) VALUES (%s, 'forge-a1', 'old-01')",
+                  (hashlib.sha256(b"msk_existing-key-from-before").hexdigest(),))
+    t = client.post("/token", json={"key": "msk_existing-key-from-before"})
+    assert t.status_code == 200 and t.json()["role"] == "device"
+    _, hub = hub_token(client)
+    assert hub["role"] == "hub"

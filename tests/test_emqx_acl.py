@@ -42,12 +42,12 @@ def _emqx_up() -> bool:
 pytestmark = pytest.mark.skipif(not _emqx_up(), reason="no test EMQX on localhost:1884")
 
 
-def mint(role, site, device=None, secret=SECRET):
+def mint(role, site, device=None, secret=SECRET, children=None):
     import sys
     sys.path.insert(0, "tools")
     from mint_token import acl_for
     name = f"{site}.{device}" if device else f"{role}.{site}"
-    return jwt.encode({"username": name, "acl": acl_for(role, site, device),
+    return jwt.encode({"username": name, "acl": acl_for(role, site, device, children),
                        "exp": int(time.time()) + 3600}, secret, algorithm="HS256")
 
 
@@ -110,6 +110,40 @@ def test_security_model_end_to_end():
         time.sleep(1)
         assert seen_a[own_topic] == json.dumps({"t": 1, "v": 60}), \
             "dashboard reading-spoof must be blocked"
+    finally:
+        for c in clients:
+            c.loop_stop()
+            c.disconnect()
+
+
+def test_a_hub_speaks_for_its_children_and_no_one_else():
+    clients = []
+    try:
+        seen = {}
+        dash, sd = connect(mint("dashboard", "site-a"),
+                           lambda c, u, m: seen.__setitem__(m.topic, m.payload.decode()))
+        hub, sh = connect(mint("hub", "site-a", "hub-01", children=["zb-f3f9a1"]))
+        clients += [dash, hub]
+        assert sd["rc"] == sh["rc"] == 0
+        r = dash.subscribe("ms/site-a/#", qos=1)
+        assert wait_for(lambda: sd["granted"].get(r[1]) is not None)
+
+        own = "ms/site-a/hub-01/main/hub.radio_channel"
+        child = "ms/site-a/zb-f3f9a1/main/electrical.active_power"
+        stranger = "ms/site-a/zb-000001/main/electrical.active_power"
+        other_site = "ms/site-b/zb-f3f9a1/main/electrical.active_power"
+        for topic in (own, child, stranger, other_site):
+            hub.publish(topic, "{}", qos=1)
+        assert wait_for(lambda: own in seen and child in seen)
+        time.sleep(1)
+        assert stranger not in seen, "a hub must not publish for a device it has not registered"
+
+        # a child's cmd topic is granted; another device's is not
+        r_child = hub.subscribe("ms/site-a/zb-f3f9a1/+/+/cmd", qos=1)
+        r_other = hub.subscribe("ms/site-a/plug-01/+/+/cmd", qos=1)
+        assert wait_for(lambda: sh["granted"].get(r_other[1]) is not None)
+        assert sh["granted"][r_child[1]] == (1,)
+        assert sh["granted"][r_other[1]] == (128,)
     finally:
         for c in clients:
             c.loop_stop()

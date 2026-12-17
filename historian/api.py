@@ -14,6 +14,8 @@ Endpoints (all JSON; optional bearer auth via API_TOKEN env):
                                               per-source energy + carbon scopes + fuel
     POST /keys, GET /keys/{site}, DELETE /keys/{site}/{device}, POST /token
                                               device keys (historian/provision.py)
+    POST/GET /hub/children, DELETE /hub/children/{child}, GET/DELETE /hubs/{site}/{hub}/children…
+                                              hub keys' children (historian/provision.py)
 
 Carbon method: within each bucket, active-power samples are grouped by their `src` tag
 and each sample accounts for an equal share of the bucket (assumes steady sampling —
