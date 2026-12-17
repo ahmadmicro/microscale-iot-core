@@ -1,0 +1,426 @@
+# Radios: Zigbee, Thread and LoRa
+
+*Design plan, 17 Dec 2026. For whoever builds the hub, the bridges and the Forge side. Nothing
+here is built yet; "today" means what exists in this repo and in Forge on this date.*
+
+Wi-Fi devices reach IoT core on their own. Three more radios are planned, so that a site can
+use battery sensors, meshes that cover a whole building, and links that reach a farm or a
+generator house a kilometre away:
+
+| Radio | Range | Power | Network shape | Why we want it |
+|---|---|---|---|---|
+| **Zigbee** | 10–30 m a hop, meshed | coin cell / AA for years | mesh, needs a coordinator | cheap shop-bought sensors, switches, plugs; Forge battery boards |
+| **Thread** (with **Matter**) | 10–30 m a hop, meshed | as Zigbee | IPv6 mesh, needs a border router | where Apple, Google and Amazon are going; one standard for phones and hubs |
+| **LoRa** | 1–5 km urban, 10 km+ line of sight | years on batteries, few messages | star: nodes talk to a hub | tanks, gensets, solar sites, farms, estates — anything out of Wi-Fi reach |
+
+Zigbee and Thread use the **same radio** (IEEE 802.15.4, 2.4 GHz): the ESP32-C6, ESP32-H2 and
+the EFR32MG21 in our ZB-GW04 can each run either, by firmware. LoRa is a different radio
+(Semtech SX126x/SX127x, sub-GHz).
+
+---
+
+## 1. What exists today
+
+- **Wi-Fi devices** connect straight to the hosted broker with a **device key**
+  ([device-keys.md](device-keys.md)): ESP32 Arduino library `firmware/arduino/MicroscaleIoT`,
+  MicroPython SDK, and Forge's starter sketches (`iot_core` option, ESP32 only).
+- **Zigbee, shop-bought, through an edge box.** A Pi or mini-PC per site runs Zigbee2MQTT with
+  the ZB-GW04 (EFR32MG21) as coordinator, and `adapters/zigbee2mqtt_bridge.py` turns each paired
+  device into canonical topics, one config row per device. Benched 3 Sep 2026 with Aqara
+  sensors, plugs and switches (`catalog/zb-gw04.yaml`, `catalog/aqara-*.yaml`,
+  `sonoff-zbmini`, `tongou-*`, `tuya-ts0505b`, `lonsonho-zb-rgbcw`). The edge box connects with
+  the site's **edge token**, not a device key.
+- **Matter, outward only.** `deploy/matter-bridge/` (matter.js) puts canonical devices *into*
+  Apple Home, Google Home, Alexa and SmartThings. Nothing brings Matter or Thread devices *in*.
+- **LoRa: nothing in IoT core.** Forge has a wiring sub-circuit `lora-sx1278-spi` (Ai-Thinker
+  Ra-01). The store stocks Ra-01 and ATK-LORA-01 (SX1278, 433 MHz), AS62-T30 (433 MHz UART),
+  and Ra-01SC (SX1262, 868/915 MHz). No LoRaWAN gateway is stocked.
+- **Forge has no 802.15.4 parts.** No ESP32-C6 or ESP32-H2 in the parts library; the store's
+  only Zigbee modules are a CC2530 module (an old chip with no Arduino Zigbee support) and an
+  unnamed "long range" one. The ESP32-C6-MINI-1 has the same land pattern as the C3-MINI already
+  in the library.
+
+---
+
+## 2. Rules every radio follows
+
+1. **Everything ends as canonical topics** — `ms/<site>/<device>/<channel>/<metric>` with the
+   v1.2 schema — so the dashboard, the historian, the Matter bridge and the planner never learn
+   which radio a reading came over.
+2. **A device behind a hub is a device in the site.** A Zigbee sensor, a Thread plug and a LoRa
+   tank gauge each get their own `<device>` id, `$online`, and descriptor, exactly as a Wi-Fi
+   device does. Its hub appears too, as a device of its own (`hub.*` metrics: radio channel,
+   children count, uptime, mains/battery).
+3. **One hub, one device key.** The hub trades its key for a token like any device. Children do
+   not hold keys: the hub vouches for them. Revoking the hub's key takes its children off.
+4. **No device-specific code in the cloud.** Per-model knowledge lives in the bridge config or
+   catalog (as for Zigbee today), never in the API or broker.
+5. **Standardise forward, translate backward.** Most Zigbee, Thread and LoRaWAN devices on the
+   market here come from China, and many bend the standards (Tuya's Zigbee devices put their
+   readings in a private cluster, 0xEF00; LoRaWAN sensors each have their own payload format).
+   Devices **we** make speak the standard exactly: standard Zigbee clusters, Matter device
+   types, LoRaWAN with a published payload decoder, and the canonical schema behind every hub.
+   Devices we **don't** make are supported by translation (a catalog entry and a bridge row),
+   graded by the catalog gate: *standard* (works as shipped), *translatable* (needs a converter
+   we keep), *rejected* (cloud-only or unreadable).
+6. **The hub works through power cuts.** In Nigeria the mesh's routers are mains devices and the
+   grid goes out; the hub must ride through on a battery/UPS and keep queuing readings (the SDK
+   spool already does this for adapters), and the plan must not assume mains routers are always
+   there (see §7).
+7. **Built for phones, speakers and AI software alike.** The same devices are used from a
+   phone, by voice through a speaker, and by software such as Microscale HEM (see §6a). So every
+   child device's descriptor says what it can do and whether it may be switched by software
+   (HEM's never-shed loads), whatever radio it is on.
+
+### Needed in the core for rule 3
+
+Today a device-role JWT may publish only `ms/<site>/<device>/#`. A hub publishes for its
+children, so it needs a **hub role**:
+
+- `POST /api/keys` takes `role: "hub"`; `/api/token` then mints a JWT that may publish
+  `ms/<site>/<hub>/#` **and** `ms/<site>/<child>/#` for the children it has registered, and
+  subscribe to their `cmd` topics.
+- Children are registered by the hub (`POST /api/hub/children` with the hub's token: child id,
+  radio, model, radio address) and listed/removed by the owner. The ACL is checked at the broker
+  (EMQX `authz` endpoint already in `historian/api.py`), so a hub can never publish as a device
+  of another hub or another site.
+- Child ids: `<radio>-<last 6 hex of the radio address>` unless the owner renames it
+  (e.g. `zb-3f9a1c`, `th-0a77e2`, `lora-00b41f`).
+- The existing edge-token path stays for boxes we install ourselves.
+
+---
+
+## 3. Zigbee
+
+**Devices.** Shop-bought Zigbee 3.0 devices (already bridged), and Forge boards on the
+ESP32-C6/H2 using the Arduino-ESP32 **Zigbee** library (core 4.0.0, Nov 2026). The library has
+ready endpoint types — temperature, humidity, pressure, illuminance, occupancy, contact,
+vibration, CO2, PM2.5, flow, wind, power outlet, on/off and dimmable lights, window covering,
+door lock, thermostat, AC and DC electrical measurement, analog/binary/multistate I/O — plus a
+sleepy battery sensor example, an OTA client and a **range extender** (router) example.
+
+**Roles.** Battery boards are **end devices** (sleep, wake, report). Mains boards are
+**routers**, which also extends the mesh. A dedicated **range extender** is a mains H2 or C6
+board running only the router role.
+
+**Hub side.** The coordinator radio (EFR32 with EmberZNet, as the ZB-GW04) under Zigbee2MQTT —
+it knows thousands of shop-bought models, including the non-standard Tuya ones (its converters
+decode the 0xEF00 data points) — and our existing bridge, now logging in with the hub
+key. Forge devices use standard Zigbee clusters, so Zigbee2MQTT can read them without a model
+file; we still ship a Microscale external converter so names, units and channels come out
+exactly right.
+
+**Pairing.** "Add a device" in the IoT core dashboard opens joining on that hub for 2 minutes
+(`zigbee2mqtt/bridge/request/permit_join`), shows what joined, and asks which canonical
+device it is. Joining closes again after.
+
+**Forge.** ESP32-C6-MINI-1 and ESP32-H2-MINI-1 parts and core blocks;
+`create_firmware_sketch` gets `radio: zigbee` (role picked from the power source: battery → end
+device, mains → router); parts map to endpoint types the way the starter-code pin resolver maps
+pins (DS18B20/SHT → temperature, relay → power outlet, INA226 → DC electrical, PIR →
+occupancy, reed → contact); the build guide gets a pairing step. A **range extender** design in
+Forge (H2 on USB power) is our first board of this kind.
+
+---
+
+## 4. Thread (and Matter)
+
+**What it takes.** Thread moves IPv6 packets; what a device *is* comes from **Matter** running
+on top. So bringing Thread devices into IoT core needs, on the hub:
+
+1. an **OpenThread Border Router** (OTBR) with an 802.15.4 radio running **RCP** firmware
+   (an ESP32-H2 with Espressif's `ot_rcp`, or an EFR32 with an OpenThread RCP image);
+2. a **Matter controller** that commissions devices and reads their clusters — the matter.js
+   based Matter server that Home Assistant moved to in 2026 (the Python Matter server is in
+   maintenance), the same library our outward `matter-bridge` already uses;
+3. a new bridge, `matter_controller_bridge`, mapping Matter clusters to canonical metrics
+   (OnOff → `device.relay`, Temperature Measurement → `environment.temperature`,
+   Electrical Power Measurement → `electrical.*`, Power Source → `device.battery`, …).
+
+Matter devices on **Wi-Fi** come in through the same controller, without the border router.
+
+A **certified** Matter device is standard by definition, so Thread/Matter is where shop-bought
+devices need the least translation. Thread devices sold without Matter (a vendor's own app and
+protocol over Thread) are not supported.
+
+**A second radio.** Zigbee and Thread at the same time on one radio ("multiprotocol") has been
+unreliable, and Home Assistant stopped recommending it; Sonoff now offers a MultiPAN image
+again for its EFR32MG21 dongle, but we treat that as unproven. **The hub carries two
+802.15.4 radios**: one Zigbee coordinator, one Thread RCP.
+
+**Forge devices.** The Arduino-ESP32 **Matter** library runs Matter over Thread on the C6 and
+H2 (`MatterCHIPoBLEThread`, `MatterOnNetworkThread`), and plain Thread through the
+**OpenThread** library.
+
+- *Certification.* A device sold as Matter needs CSA membership and certification testing
+  (per product) for Apple and Google Home to accept it without warnings. Uncommissioned
+  development certificates (test vendor id `0xFFF1`) work with **our own** controller. So:
+  Forge Thread boards are commissioned into the customer's IoT core hub by default; selling
+  them as Matter for phones is a later, per-product decision with a cost.
+- Commissioning needs BLE on the device and a phone or the hub to hand over the Thread network
+  key; the hub can do it (the controller holds the dataset), so no phone app is required.
+
+**Forge.** Same C6/H2 parts; `create_firmware_sketch` gets `radio: thread` (Matter device types
+from the same part mapping as Zigbee); the build guide's pairing step shows the Matter QR code.
+
+---
+
+## 5. LoRa
+
+Two tiers, because they serve different customers:
+
+### 5a. Microscale LoRa link (first)
+
+For Forge boards, using the LoRa modules we already stock. A **LoRa hub** (ESP32 + SX1262 or
+SX1278, on Wi-Fi or Ethernet, holding a hub device key) listens; **LoRa nodes** (any Forge MCU +
+the same radio) send short frames:
+
+```
+| ver | node id (4) | seq (4) | n readings | [metric id (1) | value (float or scaled int)]… | MIC (4) |
+```
+
+- **Encrypted and signed per node** (AES-128 CTR + CMAC with a per-node key the hub issues when
+  the node is added — LoRaWAN's own construction, small enough for an ATmega). The sequence
+  number stops replays.
+- **Metric ids** are a fixed table of canonical metrics (one byte instead of a string), so a
+  reading is a few bytes and airtime stays short.
+- **Commands down** (relay, set-point) go in the receive window after a node's uplink, as
+  LoRaWAN class A does: a sleeping node is never woken by the hub.
+- Library: **RadioLib** (SX126x and SX127x on Arduino, ESP32 and ATmega), so one firmware path
+  covers the Ra-01 and Ra-01SC.
+- Forge: `create_firmware_sketch` gets `radio: lora` (node or hub). A hub design (ESP32-C3-MINI +
+  Ra-01SC, USB-C, a proper antenna on SMA or u.FL) and a node reference design (battery,
+  deep-sleep) go into the library.
+
+### 5b. LoRaWAN (later)
+
+For shop-bought LoRaWAN sensors (water meters, tank levels, soil, GPS trackers) and large
+sites: an **8-channel gateway** (SX1302 concentrator, e.g. RAK or Dragino), the open-source
+**ChirpStack** network server (MIT licence: it keeps each LoRaWAN device's keys, admits devices
+when they join, drops the copies of one message heard by several gateways, decrypts it, sets
+each device's data rate, and publishes the decoded reading on MQTT — the part of LoRaWAN that
+is neither radio nor our schema) (on the hub, or one instance on our VM for all customers), and a
+`chirpstack_bridge` mapping each device profile's decoded payload to canonical metrics — the
+same one-row-per-device pattern as Zigbee. RadioLib also speaks LoRaWAN, so Forge nodes could
+join a LoRaWAN network later without new hardware.
+
+### Frequency: Europe's rules
+
+Nigeria uses the same LoRa bands as Europe (Ahmad, 17 Dec 2026). So:
+
+- **868 MHz (EU868) is the band for everything we make and sell**, and for LoRaWAN: 863–870 MHz,
+  with Europe's short-range-device limits — 25 mW (14 dBm) e.r.p. and a 1 % duty cycle in the
+  868.0–868.6 MHz sub-band where LoRaWAN's default channels sit, 500 mW and 10 % in
+  869.4–869.65 MHz. A node on 1 % may transmit 36 s an hour; the frame in §5a and the send
+  interval are sized to that, and the firmware enforces it.
+- **433 MHz** (433.05–434.79 MHz) is also licence-exempt under the same rules but only at
+  **10 mW e.r.p.** The Ra-01, ATK-LORA-01 and AS62-T30 we stock are 433 MHz parts that can put
+  out 100 mW; used in a product they must be turned down to 10 dBm. New designs use the
+  **Ra-01SC (SX1262)** on 868 MHz with an 868 MHz antenna; Forge's `lora-sx1278-spi` sub-circuit
+  gets an 868 MHz SX1262 sibling and a note on the 433 MHz power limit.
+- **Buy EU868 variants.** Chinese LoRaWAN sensors and gateways are sold in US915, AS923 and
+  EU868 versions that look identical; only EU868 works here.
+- Type approval by the NCC still applies to each radio product we sell.
+
+---
+
+## 6. The hub
+
+One box, radios added as the site needs them:
+
+| Radio | Part | Software on the hub |
+|---|---|---|
+| Zigbee coordinator | EFR32MG21, EmberZNet NCP (ZB-GW04, benched) | Zigbee2MQTT + `zigbee2mqtt_bridge` |
+| Thread | second 802.15.4 radio as RCP: ESP32-H2 (`ot_rcp`) or EFR32 (OpenThread RCP) | OTBR + matter.js Matter server + `matter_controller_bridge` |
+| LoRa (5a) | SX1262 module (Ra-01SC) | Microscale LoRa receiver + bridge |
+| LoRaWAN (5b) | SX1302 concentrator | packet forwarder + ChirpStack + `chirpstack_bridge` |
+
+- **Computer:** a Linux board (Pi-class) — Zigbee2MQTT, OTBR, the Matter server and ChirpStack
+  are all Linux software. Candidate: Pi 4 / Pi 5 / CM-based carrier; the Wuya MT7688 OpenWrt
+  board is too small for the Matter server. To choose after a bench (RAM: the matter.js server
+  uses more than the Python one, a concern on 1 GB boards).
+- **Uplink:** Ethernet first, Wi-Fi second; logs in with its hub key over WSS 443 (8883 is
+  closed on our VM).
+- **Power:** 5 V with a battery (18650 pack + charger, or a DC UPS) for several hours of outage;
+  reports `hub.mains` and its battery as metrics so the planner knows.
+- **Antennas:** each radio its own antenna, the 2.4 GHz ones apart from each other and from Wi-Fi.
+- **A smaller hub later:** for sites with only Forge devices, Espressif's two-chip gateway
+  (ESP32-S3 for Wi-Fi + ESP32-H2 radio, the Arduino `Zigbee_Gateway` example) or an ESP32 +
+  SX1262 LoRa hub is cheaper than a Linux box. It cannot run Zigbee2MQTT's device database, so
+  it does not take shop-bought devices.
+- **The speakerphone as a hub.** Our speakerphone is an ESP32-S3, the Wi-Fi half of Espressif's
+  two-chip gateway. With an ESP32-H2 beside it, it can be the Zigbee coordinator **or** the
+  Thread border router for a home — **Zigbee first** (Ahmad, 17 Dec 2026), Thread later (as Echo speakers and the HomePod mini are), with no box on a
+  shelf. Like the smaller hub above it takes only standard devices — which suits the aim of
+  standardising; the Linux hub remains the one for sites full of shop-bought devices.
+- **Range extenders:** Zigbee — the router board in §3. Thread — every mains Thread device is a
+  router already; a dedicated extender is the same H2 board with Thread router firmware.
+  LoRa — none needed at these ranges; a second hub covers a second area.
+
+### 6a. Who uses the devices
+
+- **Phones:** the IoT core dashboard, and Apple Home / Google Home / Alexa through the outward
+  Matter bridge (`deploy/matter-bridge/`). A phone command becomes a **hold**, so HEM plans around
+  it instead of fighting it.
+- **Speakers:** our speakerphone takes a spoken request and sends it to HEM's `/ask` (goals:
+  "make the batteries last till morning") or straight to a device (switch the pump off). Voice
+  answers need the readings to have names a person says — each child device gets a room and a
+  spoken name at pairing.
+- **AI software:** Microscale HEM reads the canonical topics and commands devices as holds,
+  whatever their radio. A LoRa or sleepy Zigbee device cannot act on a command at once (it hears
+  it after its next report), so its descriptor says how late a command can be, and HEM must not
+  count on it for fast load-shedding.
+
+### 6b. Home Assistant boxes
+
+Supported (Ahmad: "if not too costly"), and it is cheap because HA already does the radio work:
+
+- **One add-on, one bridge.** A "Microscale IoT core" Home Assistant add-on (a Docker image and
+  an add-on manifest) runs `home_assistant_bridge`: it reads HA's state stream over its
+  WebSocket API and publishes each chosen entity as a canonical device, logging in with a **hub
+  key**. Commands come back as HA service calls (`switch.turn_off`, …) and are published as
+  holds, as from any phone.
+- **Every radio HA has comes with it** — ZHA or Zigbee2MQTT, Thread/Matter, Wi-Fi integrations —
+  because the bridge maps HA's own device classes and units (`sensor` + `device_class:
+  temperature` + °C → `environment.temperature`), not radio messages. One mapping table, kept in
+  the repo, replaces per-radio work on these boxes.
+- **What it does not get:** our catalog grading of the devices behind HA, and anything HA
+  itself cannot read. The customer chooses which entities go to IoT core; nothing is sent by
+  default.
+- Cost: an add-on package, one bridge, the class→metric table and its tests — smaller than any
+  single radio's hub work in §8, so it goes in early (step 5b).
+
+---
+
+## 7. Things that are easy to miss
+
+- **Power cuts break meshes.** Zigbee and Thread routers are mains devices; when the grid goes,
+  battery end devices lose their parents and rejoin when it returns. Put at least one
+  battery-backed router (or the battery-backed hub) within reach of every battery sensor, and
+  show "lost parent" per device on the dashboard rather than "offline".
+- **Wi-Fi channel vs 802.15.4 channel.** Zigbee channels 11–24 overlap Wi-Fi 1, 6 and 11. The
+  hub picks the 802.15.4 channel away from the site's Wi-Fi (Zigbee 15/20/25, Thread likewise)
+  at setup and records it.
+- **One radio, one network.** Zigbee and Thread on separate radios (§4); never both on one
+  ESP32-C6 that is also doing Wi-Fi — Espressif's own gateway design uses two chips for this.
+- **Keys and resets.** A factory-reset Zigbee or Thread device must leave cleanly (Zigbee
+  `leave`, Matter decommission) and the hub must drop the child from the ACL.
+- **Firmware updates** — see §7a; needed before customers have devices in walls.
+- **Time.** LoRa nodes and sleepy end devices have no clock; the hub stamps readings on receipt
+  and marks late-spooled ones `q:stale` as the SDK does.
+- **Batteries.** Every battery device reports `device.battery` (its own cell, schema v1.2).
+- **Certification and approval.** Zigbee: none needed to work with Zigbee2MQTT or Home
+  Assistant. Matter: CSA certification per product to be accepted by Apple/Google. Radio
+  type-approval in Nigeria (NCC) applies to every radio product we sell, Wi-Fi included —
+  check what our existing Wi-Fi products already carry.
+- **Arduino core 4.0.0.** The Zigbee, Matter and OpenThread libraries need it; the Forge build
+  machine has 3.0.1. Our Wi-Fi setup page (WiFiManager), the MicroscaleIoT library and every
+  template must be re-compiled on 4.0.0 before Forge switches.
+- **Partitions.** Zigbee sketches need the "Zigbee 4MB with spiffs" partition and a Zigbee mode
+  (end device or coordinator/router) set in the board options — the starter sketch's header must
+  say so, as it does for Minimal SPIFFS today.
+- **Forge's 2.4 GHz layout rules** (antenna at the board edge, keep-out) apply to the C6/H2
+  modules exactly as to the C3; LoRa needs an SMA/u.FL antenna, matched to the band, never a
+  bare wire on a product.
+
+### 7a. Firmware updates (proposal)
+
+Extends [ota.md](ota.md) (families A–C) to the new devices. The same rules throughout: **signed
+images** (our key; a device refuses anything else), **never update without a way back**
+(two app partitions and a health gate, as family C), every device reports its version as
+`device.firmware`, **one canary per site** for a day before the rest, and **never update on a low
+battery or while the site is on backup power**. The hub keeps the images, so a site downloads
+each one once.
+
+| Family | Devices | How |
+|---|---|---|
+| D | Forge Zigbee boards (C6/H2) | The standard Zigbee OTA cluster (the Arduino library's OTA client). The hub serves our signed images through Zigbee2MQTT's OTA index, so Home Assistant / Zigbee2MQTT users get the same updates. Battery devices fetch slowly by design (minutes to hours); that is fine |
+| E | Forge Thread/Matter boards | Matter OTA: the device is an OTA *requestor*, the hub's Matter controller the *provider*. Certified products can also publish through the CSA's ledger so phones' hubs update them |
+| F | Forge LoRa nodes | **No updates over LoRa** (an image would take hours of airtime and break the duty cycle). Instead: everything a customer might want changed — send interval, thresholds, calibration — is a **setting sent down** after an uplink, so code updates are rare; when one is needed, an ESP32-based node updates over **Bluetooth from a phone** on site (a page in the IoT core app), others over USB |
+| G | Forge Wi-Fi Arduino sketches | Today none. Add HTTPS OTA from the hub/IoT core with the same health gate, using Arduino's `Update` + rollback |
+| — | Shop-bought devices | As family B: pin what we benched; update only to fix a live defect, then re-bench |
+
+### 7b. Matter certification: when it pays
+
+Only products sold for **phones' own hubs** (Apple/Google/Alexa) need it; a Forge Thread device
+working with our hub or a customer's Home Assistant does not. Costs found (Dec 2026; sources
+disagree, confirm with the CSA before budgeting): Adopter membership **about $7,000 a year**
+(one source says $20,000), **$2,000–3,000 per product** in CSA fees, plus the test lab's own quote;
+or the **certificate transfer** route — rebranding a product another member certified — about
+**$2,500 per product plus $500 a year**. Espressif sells pre-certified Matter modules (ZeroCode)
+and pre-negotiated lab prices, which lower the first product's cost.
+
+**Rule:** certify a product when its forecast first-year margin is at least **twice** the fixed
+cost (membership share + CSA fee + lab quote). At $10 margin a unit and about $12,000 fixed for
+a first product, that is about **2,400 units in the first year**; the second product, sharing the
+membership, needs far fewer. Below that, sell it working with our hub and Home Assistant.
+
+---
+
+## 8. Order of work
+
+Each step ends with a check that runs without anyone's word on it.
+
+| # | Work | Repo | Check |
+|---|---|---|---|
+| 1 | Hub role for keys; child registration; broker ACL for hubs | iot-core | tests: hub can publish for its children, not for others; revoking the hub drops them |
+| 2 | Arduino core 4.0.0 on the Forge build machine; re-compile every template and the IoT core library | forge | arduino-cli compile of all templates on 4.0.0 |
+| 3 | ESP32-C6-MINI-1 and ESP32-H2-MINI-1 parts + blocks | forge | footprint tests, `exposed-pad-vias`, JLC placement fit |
+| 4 | `radio: zigbee` starter sketches; range-extender design | forge | compile for C6 and H2; part→endpoint mapping test |
+| 5 | Zigbee bridge on the hub key; Microscale Zigbee2MQTT converter; dashboard "Add a device" | iot-core | round trip against simulated Z2M, then real ZB-GW04 + a C6 board on the bench |
+| 5b | Home Assistant add-on + `home_assistant_bridge` (hub key) | iot-core | class→metric table tests; a real HA box with one Zigbee sensor end to end |
+| 6 | Microscale LoRa link: RadioLib node + hub firmware, frame format, bridge | iot-core + forge | frame/crypto tests; duty-cycle limit test (EU868 1 %); two Ra-01SC boards on the bench |
+| 7 | Thread: OTBR + Matter server on the hub; `matter_controller_bridge`; `radio: thread` sketches | iot-core + forge | a C6/H2 Matter-over-Thread board commissioned by the hub, readings on canonical topics |
+| 8 | LoRaWAN: gateway + ChirpStack + `chirpstack_bridge` | iot-core | one shop-bought LoRaWAN sensor end to end |
+
+Hardware for the bench: 2–3 ESP32-C6 and 2 ESP32-H2 dev boards, a second ZB-GW04 (or an H2 for
+the Thread RCP), 2 Ra-01SC modules with 868 MHz antennas, a Pi-class board, later one SX1302 gateway.
+
+---
+
+## 9. Open questions
+
+Answered 17 Dec 2026 (Ahmad): LoRa band = Europe's (§5); shop-bought devices are mostly Chinese
+and often non-standard, so we standardise what we make and translate the rest (§2 rule 5);
+customers use phones, and speakers and AI software (the speakerphone, Microscale HEM) are users
+too (§6a).
+
+Answered 17 Dec 2026 too: the speakerphone hub does **Zigbee first**; Home Assistant boxes are
+supported (§6b); firmware updates as proposed in §7a; Matter certification by sales volume (§7b).
+
+Still open:
+
+1. **The hub** —
+   - the price it must sell at, and whether it is sold, rented or bundled with an installation;
+   - the usual site: a home, a shop, an office floor, an estate; how many devices;
+   - where it sits (shelf, wall, DIN rail in the DB box) — sets the case and the antennas;
+   - the uplink: Ethernet, the site's Wi-Fi, or a 4G modem where there is neither;
+   - the outage it must ride through (hours) on its own battery;
+   - whether it must keep **local control** while the internet is down (switches, schedules,
+     HEM running on the hub) or only queue readings;
+   - designed and built in Forge (our own carrier board) or a bought Pi-class board in our case.
+2. **One ChirpStack for all customers on our VM, or one per hub?** (Recommended: one on the VM
+   for small sites, one on the hub where the internet is unreliable — LoRaWAN devices keep
+   working locally then.)
+
+---
+
+## Sources
+
+- Matter certification costs: https://csa-iot.org/wp-content/uploads/2025/02/Adopter-Membership_One-Pager_2025.pdf ;
+  https://docs.aws.amazon.com/prescriptive-guidance/latest/strategy-matter-standard/fa-qs.html ;
+  https://matter-smarthome.de/en/development/how-the-matter-certification-works/ ;
+  https://docs.zerocode.espressif.com/docs/certification/matter_certification
+
+- Arduino-ESP32 libraries `Zigbee`, `Matter`, `OpenThread` (release 4.0.0, 19 Nov 2026):
+  https://github.com/espressif/arduino-esp32/tree/master/libraries
+- Home Assistant moving its Matter server to matter.js (23 Jun 2026):
+  https://www.home-assistant.io/blog/2026/06/23/the-matter-upgrade-youve-been-waiting-for/ ;
+  https://github.com/matter-js/python-matter-server
+- EFR32MG21 as a Thread RCP / MultiPAN:
+  https://sonoff.tech/en-it/blogs/news/multiprotocol-is-not-dead-zbdongle-e-revives-zigbee-thread-potential ;
+  https://community.home-assistant.io/t/sonoff-zbdongle-e-with-openthread-rcp/717730
+- LoRaWAN regional parameters and the by-country list:
+  https://thethingsnetwork.org/docs/lorawan/regional-parameters/eu868 ;
+  https://www.thethingsnetwork.org/docs/lorawan/frequencies-by-country/ ;
+  NCC frequency allocations: https://ncc.gov.ng/technical-regulation/spectrum/frequency-allocations
