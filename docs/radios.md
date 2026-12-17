@@ -68,7 +68,7 @@ the EFR32MG21 in our ZB-GW04 can each run either, by firmware. LoRa is a differe
    spool already does this for adapters), and the plan must not assume mains routers are always
    there (see §7).
 7. **Built for phones, speakers and AI software alike.** The same devices are used from a
-   phone, by voice through a speaker, and by software such as Microscale HEM (see §6a). So every
+   phone, by voice through a speaker, and by software such as Microscale HEM (see §6b). So every
    child device's descriptor says what it can do and whether it may be switched by software
    (HEM's never-shed loads), whatever radio it is on.
 
@@ -257,7 +257,42 @@ One box, radios added as the site needs them:
   router already; a dedicated extender is the same H2 board with Thread router firmware.
   LoRa — none needed at these ranges; a second hub covers a second area.
 
-### 6a. Who uses the devices
+### 6a. The hub as a product (Ahmad, 17 Dec 2026)
+
+**Sold by us, installed by partners.** Sites range from a home to an estate, and where the hub
+sits, how it reaches the internet and how long it must ride through an outage depend on the
+partner and the product. It must **keep working locally** when the internet is down. It comes
+both as a **bought Pi-class board in our case** and as **our own board designed in Forge**.
+
+What follows from that:
+
+- **One software image, several hardware variants.** The same hub image runs on every variant;
+  it finds its radios (USB, or on-board on our own board) and enables only those services.
+  Variants differ in radios, uplink (Ethernet, Wi-Fi, 4G modem), battery and case (shelf, wall,
+  DIN rail), so partners pick per site rather than us building one box for everyone.
+- **Local first.** On the hub: a local MQTT broker that every bridge publishes to, the **HEM
+  kernel** (it already runs on a gateway without the planner), schedules, and a LAN copy of the
+  dashboard. The hub forwards to iot.microscale.net with its hub key and takes cloud commands
+  back. With the internet down, switches, schedules and HEM's protections keep running and
+  readings queue (the SDK spool); when it returns, the queue replays marked `q:stale`. The
+  planner and voice need the internet; the dashboard says so instead of failing silently.
+- **A command from the cloud and a local one can clash** while offline: both are holds with a
+  priority and an expiry (`by`, `prio`, `ttl`), so the newest hold of the higher priority wins on
+  reconnect; nothing is applied twice.
+- **Partners, not us, commission.** The partner's tools must make a site without a terminal: a
+  hub claimed to a customer's account by a code on its label, the radios found automatically,
+  devices added from the dashboard (§3 pairing), and a site check that tests every radio, the
+  uplink and a power-cut ride-through before handover. Today's installer guide assumes SSH and
+  Docker; it becomes the fallback, not the path.
+- **Partner accounts.** A partner issues and manages hub keys for its customers' sites and sees
+  their health; the customer owns the site and can revoke the partner. (Needs a partner role in
+  the provisioning API alongside the hub role in §2.)
+- **Battery and ride-through are a variant choice**, stated on each variant's spec sheet
+  (hours at its radios' load), not a single target.
+- **The ESP32 hubs** (the speakerphone, the small hub) keep local switching and schedules for
+  their own devices but do not run HEM; a site that needs HEM offline needs the Linux hub.
+
+### 6b. Who uses the devices
 
 - **Phones:** the IoT core dashboard, and Apple Home / Google Home / Alexa through the outward
   Matter bridge (`deploy/matter-bridge/`). A phone command becomes a **hold**, so HEM plans around
@@ -271,7 +306,7 @@ One box, radios added as the site needs them:
   it after its next report), so its descriptor says how late a command can be, and HEM must not
   count on it for fast load-shedding.
 
-### 6b. Home Assistant boxes
+### 6c. Home Assistant boxes
 
 Supported (Ahmad: "if not too costly"), and it is cheap because HA already does the radio work:
 
@@ -364,6 +399,7 @@ Each step ends with a check that runs without anyone's word on it.
 | # | Work | Repo | Check |
 |---|---|---|---|
 | 1 | Hub role for keys; child registration; broker ACL for hubs | iot-core | tests: hub can publish for its children, not for others; revoking the hub drops them |
+| 1b | Hub image: local broker, bridges, HEM kernel, LAN dashboard, cloud forwarding with the hub key; claim code; partner role | iot-core | internet cut on the bench: switches, schedules and HEM keep working, readings replay on reconnect, no hold applied twice |
 | 2 | Arduino core 4.0.0 on the Forge build machine; re-compile every template and the IoT core library | forge | arduino-cli compile of all templates on 4.0.0 |
 | 3 | ESP32-C6-MINI-1 and ESP32-H2-MINI-1 parts + blocks | forge | footprint tests, `exposed-pad-vias`, JLC placement fit |
 | 4 | `radio: zigbee` starter sketches; range-extender design | forge | compile for C6 and H2; part→endpoint mapping test |
@@ -383,25 +419,18 @@ the Thread RCP), 2 Ra-01SC modules with 868 MHz antennas, a Pi-class board, late
 Answered 17 Dec 2026 (Ahmad): LoRa band = Europe's (§5); shop-bought devices are mostly Chinese
 and often non-standard, so we standardise what we make and translate the rest (§2 rule 5);
 customers use phones, and speakers and AI software (the speakerphone, Microscale HEM) are users
-too (§6a).
+too (§6b).
 
 Answered 17 Dec 2026 too: the speakerphone hub does **Zigbee first**; Home Assistant boxes are
-supported (§6b); firmware updates as proposed in §7a; Matter certification by sales volume (§7b).
+supported (§6c); firmware updates as proposed in §7a; Matter certification by sales volume (§7b).
+
+Answered 17 Dec 2026 as well: the hub (§6a); ChirpStack — one on our VM for small sites, one
+on the hub where the internet is unreliable (§5b); firmware updates as proposed (§7a).
 
 Still open:
 
-1. **The hub** —
-   - the price it must sell at, and whether it is sold, rented or bundled with an installation;
-   - the usual site: a home, a shop, an office floor, an estate; how many devices;
-   - where it sits (shelf, wall, DIN rail in the DB box) — sets the case and the antennas;
-   - the uplink: Ethernet, the site's Wi-Fi, or a 4G modem where there is neither;
-   - the outage it must ride through (hours) on its own battery;
-   - whether it must keep **local control** while the internet is down (switches, schedules,
-     HEM running on the hub) or only queue readings;
-   - designed and built in Forge (our own carrier board) or a bought Pi-class board in our case.
-2. **One ChirpStack for all customers on our VM, or one per hub?** (Recommended: one on the VM
-   for small sites, one on the hub where the internet is unreliable — LoRaWAN devices keep
-   working locally then.)
+1. **Hub variants to build first** — which radios, uplink and case the first partners need.
+2. **Partner role** in the provisioning API and the partner's view of its sites (§6a).
 
 ---
 
