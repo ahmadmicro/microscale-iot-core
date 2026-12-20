@@ -42,14 +42,26 @@
 #define MSLORA_SEQ_STEP 64
 #endif
 
-// EU868 (docs/radios.md, "Frequency: Europe's rules")
+// Europe's bands (docs/radios.md, "Frequency: Europe's rules"). 868 MHz for everything we make;
+// #define MSLORA_BAND 433 before the include for a 433 MHz radio (Ra-01), which may only send 10 mW.
+#ifndef MSLORA_BAND
+#define MSLORA_BAND 868
+#endif
+#if MSLORA_BAND == 433
+#define MSLORA_UPLINK_MHZ 433.175
+#define MSLORA_DOWNLINK_MHZ 434.665
+#define MSLORA_POWER_DBM 10       // 10 mW e.r.p.: the 433 MHz limit
+#elif MSLORA_BAND == 868
 #define MSLORA_UPLINK_MHZ 868.1
 #define MSLORA_DOWNLINK_MHZ 869.525
+#define MSLORA_POWER_DBM 14       // 25 mW e.r.p. with an antenna of 2 dBi or less
+#else
+#error "MSLORA_BAND must be 868 or 433"
+#endif
 #define MSLORA_BW_KHZ 125.0
 #define MSLORA_SF 9
 #define MSLORA_CR 5               // 4/5
 #define MSLORA_SYNC_WORD 0x12     // private network, not LoRaWAN's 0x34
-#define MSLORA_POWER_DBM 14       // 25 mW e.r.p. with an antenna of 2 dBi or less
 #define MSLORA_PREAMBLE 8
 #define MSLORA_RX_DELAY_MS 1000
 

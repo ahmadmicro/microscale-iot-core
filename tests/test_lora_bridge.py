@@ -179,3 +179,17 @@ def test_add_node_keeps_keys_private_and_prints_the_sketch_lines(tmp_path):
     block = lora_bridge.firmware_block(0x1A2B3C4D, bytes(range(16)), ["main", "dht22"])
     assert "#define MS_LORA_NODE_ID 0x1a2b3c4dUL" in block
     assert "#define MS_LORA_KEY { 0x00, 0x01," in block and "1 = dht22" in block
+
+
+def test_a_433_mhz_hub_answers_on_434_665_at_10_mw(client, broker, tmp_path):  # noqa: F811
+    from adapters import lora_bridge
+    r = client.post("/keys", json={"site": f"forge-{uuid.uuid4().hex[:6]}", "device": "hub-01", "role": "hub"},
+                    headers=AUTH)
+    cfg = tmp_path / "lora.yaml"
+    cfg.write_text(f"hub: {{ api: {API}, key: {r.json()['key']} }}\nradio: {{ port: none, band: 433 }}\n")
+    b = lora_bridge.LoraBridge(cfg, http=_http(client), radio=FakeModem())
+    assert (b.up.freq_hz, b.down.freq_hz, b.down.power_dbm) == (433_175_000, 434_665_000, 10)
+    assert lora.sub_band(b.up.freq_hz)[2] == 0.10
+    cfg.write_text(f"hub: {{ api: {API}, key: {r.json()['key']} }}\nradio: {{ port: none, band: 915 }}\n")
+    with pytest.raises(SystemExit, match="band"):
+        lora_bridge.LoraBridge(cfg, http=_http(client), radio=FakeModem())

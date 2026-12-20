@@ -213,9 +213,15 @@ SUB_BANDS = [
     (863_000_000, 868_000_000, 0.001, 14),
     (868_700_000, 869_200_000, 0.001, 14),
     (869_700_000, 870_000_000, 0.01, 14),
+    (433_050_000, 434_790_000, 0.10, 10),    # 433 MHz SRD: 10 mW e.r.p. only (Ra-01)
 ]
 UPLINK = RadioParams()
 DOWNLINK = RadioParams(freq_hz=869_525_000, power_dbm=14)
+# band -> (uplink, downlink); a hub's modem and its nodes must be on the same band
+BANDS = {
+    868: (UPLINK, DOWNLINK),
+    433: (RadioParams(freq_hz=433_175_000, power_dbm=10), RadioParams(freq_hz=434_665_000, power_dbm=10)),
+}
 RX_DELAY_S = 1.0          # the node listens on DOWNLINK this long after its uplink ends
 
 
@@ -223,7 +229,7 @@ def sub_band(freq_hz: int) -> tuple[int, int, float, int]:
     for b in SUB_BANDS:
         if b[0] <= freq_hz < b[1]:
             return b
-    raise ValueError(f"{freq_hz} Hz is outside EU868")
+    raise ValueError(f"{freq_hz} Hz is outside the bands we may use (EU868, 433 MHz SRD)")
 
 
 class DutyCycle:

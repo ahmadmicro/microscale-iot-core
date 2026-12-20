@@ -56,6 +56,11 @@ EU868, the band for everything we make (docs/radios.md, "Frequency: Europe's rul
 |---|---|---|---|
 | Uplinks | 868.1 MHz (g1) | SF9, 125 kHz, CR 4/5, sync word 0x12, 14 dBm | 1 % |
 | Downlinks | 869.525 MHz (g3, LoRaWAN's RX2) | SF9, 125 kHz, 14 dBm | 10 % |
+| 433 MHz option, both ways | 433.175 up, 434.665 down | SF9, 125 kHz, **10 dBm** | 10 % |
+
+A hub listens on one band. The 433 MHz option is for the Ra-01 (SX1278), the only link radio in
+stock on 20 Dec 2026 (the Ra-01SC showed 0 in stock). It is set with `radio.band: 433` on the
+hub and `#define MSLORA_BAND 433` in the node's sketch.
 
 - **Receive window**: the node listens on the downlink frequency from 950 ms after its uplink
   ends until its longest possible downlink would have ended. The hub's modem sends exactly
@@ -80,8 +85,8 @@ EU868, the band for everything we make (docs/radios.md, "Frequency: Europe's rul
     uses 16 %.
   - An ATmega328 (Uno, Nano) does not fit: RadioLib's SX1262 driver alone is 109 % of its flash
     (SX1278: 106 %). Forge must not offer LoRa on those boards.
-- **433 MHz parts** (Ra-01, SX1278) work with the same library, but only at 10 dBm (10 mW
-  e.r.p.). New designs use the Ra-01SC on 868 MHz.
+- **433 MHz parts** (Ra-01, SX1278) use the same library with `MSLORA_BAND 433`, which holds them
+  to 10 dBm (10 mW e.r.p.). New designs use the Ra-01SC on 868 MHz.
 
 ## Adding a node
 

@@ -14,7 +14,7 @@ Config:
 
     hub: { api: https://iot.microscale.net/api, key_file: /etc/microscale/hub.key }
     broker: { url: wss://iot.microscale.net/mqtt }
-    radio: { port: /dev/ttyACM0 }          # the modem; uplinks on 868.1 MHz SF9 by default
+    radio: { port: /dev/ttyACM0, band: 868 }   # the modem; band 433 for Ra-01 nodes (10 mW)
     nodes_file: /var/lib/microscale/lora-nodes.yaml    # node ids + keys: keep it mode 600
     state_file: /var/lib/microscale/lora-state.json    # frame counters
 
@@ -183,10 +183,13 @@ class LoraBridge:
         self._dirty, self._saved_at = False, 0.0
         self._announced: set[int] = set()
         r = cfg.get("radio") or {}
-        self.up = lora.RadioParams(freq_hz=int(r.get("freq_hz", lora.UPLINK.freq_hz)),
-                                   sf=int(r.get("sf", lora.UPLINK.sf)))
-        self.down = lora.RadioParams(freq_hz=lora.DOWNLINK.freq_hz, sf=self.up.sf,
-                                     power_dbm=lora.DOWNLINK.power_dbm)
+        band = int(r.get("band", 868))
+        if band not in lora.BANDS:
+            raise SystemExit(f"radio.band must be one of {sorted(lora.BANDS)}")
+        up, down = lora.BANDS[band]
+        self.band = band
+        self.up = lora.RadioParams(freq_hz=up.freq_hz, sf=int(r.get("sf", up.sf)), power_dbm=up.power_dbm)
+        self.down = lora.RadioParams(freq_hz=down.freq_hz, sf=self.up.sf, power_dbm=down.power_dbm)
         self.duty = lora.DutyCycle()
         self.radio = radio or SerialModem(r["port"], int(r.get("baud", 115200)))
 
