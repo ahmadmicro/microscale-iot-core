@@ -130,8 +130,25 @@ gateway), `$online` (with a will), `hub.children` and `hub.permit_join` (seconds
 Child descriptors carry `via`, `radio`, `address` (schema v1.3). Dashboard: a `pair` card ("Add
 a device") names its hub; it opens joining, counts down, and lists the hub's devices and what
 joined. Tests: `tests/test_zigbee2mqtt_hub.py` against the real provisioning API, a broker and
-a fake Z2M. Still to do: the per-design Microscale converter (multi-endpoint Forge boards),
-naming a joined device, the bench check with a ZB-GW04 and a C6 board, deploying hub keys.
+a fake Z2M.
+
+**Built 20 Dec 2026 (step 5, second half).** The Microscale converter is made per design: Forge
+derives it from the stored sketch (`src/lib/render/zigbee-converter.ts`, Forge commit 05f165cb)
+and serves it at `/api/render/firmware/<id>.zigbee.mjs`; the firmware card links it with where it
+goes (`data/external_converters/`). Each endpoint is named after its part, so Z2M reports
+`temperature_dht22`, `state_relay_4ch_1`, and so on (checked: both test converters load in
+zigbee-herdsman-converters 26.144.0). The bridge maps an expose that carries an endpoint to the
+channel of that name (`ms/<site>/<dev>/dht22/environment.temperature`), lists one channel per
+part in `$meta`, and sends a relay write on a channel as `state_<channel>`. A labelled analog or
+on/off input (soil moisture, a float switch) has no canonical metric yet and is withheld.
+Tests: `test_a_forge_board_publishes_each_part_on_its_own_channel`.
+
+**Hub keys deployed 20 Dec 2026** to iot.microscale.net (`historian/provision.py`, `api.py`,
+`tools/mint_token.py`; api container rebuilt; `role` column and `hub_children` table created on
+first use). Live check with throwaway `selftest` keys: a hub key logs in as `hub`, registers a
+Zigbee child and gets a token covering it; a device key is refused (403).
+
+Still to do: naming a joined device, the bench check with a ZB-GW04 and a C6 board.
 
 **Forge.** ESP32-C6-MINI-1 and ESP32-H2-MINI-1 parts and core blocks;
 `create_firmware_sketch` gets `radio: zigbee` (role picked from the power source: battery → end
