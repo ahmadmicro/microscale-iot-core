@@ -1,0 +1,32 @@
+# Matter controller bridge config (adapters/matter_controller_bridge.py, docs/radios.md §4).
+#
+# Runs on the hub beside two other programs:
+#   - the matter.js Matter server (npm package matter-server, or its Docker image), started as
+#       matter-server --storage-path /var/lib/matter-server --listen-address 127.0.0.1 \
+#                     --primary-interface eth0 --enable-test-net-dcl --bluetooth-adapter 0
+#     --listen-address 127.0.0.1: its WebSocket has no login, keep it off the LAN.
+#     --enable-test-net-dcl: Forge's own Matter boards carry test certificates; without it
+#       the server refuses them (the dashboard says "does not accept that device's certificate").
+#     --bluetooth-adapter: new Thread and Wi-Fi devices are handed the network over Bluetooth.
+#   - the OpenThread Border Router (OTBR) on the Thread radio (an ESP32-H2 running ot_rcp),
+#     whose REST API (port 8081) gives the bridge the Thread network to hand the server.
+
+hub:
+  api: https://iot.microscale.net/api
+  key_file: /etc/microscale/hub.key
+
+broker:
+  url: wss://iot.microscale.net/mqtt
+
+matter_server: ws://127.0.0.1:5580/ws
+
+thread:
+  otbr: http://127.0.0.1:8081            # or: dataset: <hex active operational dataset>
+
+# Only for Matter devices that join over Wi-Fi (a Thread-only site leaves this out).
+# wifi:
+#   ssid: Shop
+#   password_file: /etc/microscale/wifi.psk
+
+# Names given on the dashboard that a device could not keep (NodeLabel holds 32 bytes).
+names_file: /var/lib/microscale/matter-names.json

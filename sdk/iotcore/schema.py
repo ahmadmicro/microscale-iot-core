@@ -126,6 +126,10 @@ def build_envelope(
 ACK_ERRORS = frozenset({
     "min_off_time", "min_on_time", "max_cycles", "outranked",
     "not_writable", "out_of_range", "safe_mode", "unreachable", "device_error",
+    # v1.4, pairing a Matter device by its code (hub.pair_code): no such device answered,
+    # it refused the code, the code is not a Matter pairing code, or the hub does not trust
+    # the device's certificate (a test certificate on a hub not set to accept them)
+    "not_found", "wrong_code", "invalid_code", "untrusted",
     # engine-start conditions: an operator needs these distinguishable, because the fix
     # for each is different — wait, open a breaker, or go and buy diesel.
     "interlock", "no_fuel",

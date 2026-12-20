@@ -71,6 +71,8 @@ main#grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 .pair-btn.pending { opacity: .6; }
 .pair-btn:disabled { opacity: .4; cursor: default; }
 .card.pairing { outline: 2px solid var(--brand); }
+.pair-code { display: flex; gap: 8px; margin-top: 10px; }
+.pair-code .code-input { flex: 1; min-width: 10em; padding: 6px 8px; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 .hub-devices { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
 .hub-devices li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .hub-devices li.new .dev-name::after { content: " new"; color: var(--brand); font-size: .8em; }

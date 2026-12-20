@@ -167,8 +167,8 @@ on top. So bringing Thread devices into IoT core needs, on the hub:
 1. an **OpenThread Border Router** (OTBR) with an 802.15.4 radio running **RCP** firmware
    (an ESP32-H2 with Espressif's `ot_rcp`, or an EFR32 with an OpenThread RCP image);
 2. a **Matter controller** that commissions devices and reads their clusters — the matter.js
-   based Matter server that Home Assistant moved to in 2026 (the Python Matter server is in
-   maintenance), the same library our outward `matter-bridge` already uses;
+   based Matter server that Home Assistant moved to in 2026 (the Python Matter server was
+   archived in June 2026), the same library our outward `matter-bridge` already uses;
 3. a new bridge, `matter_controller_bridge`, mapping Matter clusters to canonical metrics
    (OnOff → `device.relay`, Temperature Measurement → `environment.temperature`,
    Electrical Power Measurement → `electrical.*`, Power Source → `device.battery`, …).
@@ -395,6 +395,31 @@ devices registered, °C reading, a command switched the light and was acked, a s
 switch made a hold named after them, a rename reached HA; the add-on image builds on HA's
 aarch64 base image. Not done: a real HA box with a Zigbee sensor (bench), and publishing the
 add-on (a GitHub add-on repository or prebuilt images: needs Ahmad's word).
+
+**Built 20 Dec 2026 (step 7, iot-core part).** `adapters/matter_controller_bridge.py` on a hub key,
+speaking the WebSocket API of the **matter.js Matter server** (`matter-server` on npm, 1.6.2;
+the Python Matter server it replaces was archived in June 2026; same API, so Home Assistant's
+own Matter add-on is the same program). One table, `schema/matter-clusters.yaml`, maps Matter
+clusters to canonical metrics: OnOff → `device.relay` (writable), temperature, humidity,
+pressure, illuminance, occupancy, CO₂, battery, electrical power/energy, and BooleanState as
+contact or leak by device type. Each Matter node is a child `th-<6 hex>` on Thread, `mt-<6 hex>`
+on Wi-Fi or Ethernet (new API radio `matter`); a Matter *bridge* gives one child per device
+behind it. Commands are acked when the device reports the new state; `device.name` writes the
+device's NodeLabel. No holds: Matter does not say who pressed a switch.
+*Pairing:* schema **v1.4** adds `hub.pair_code` — the dashboard's pair card (`matter: true`) has
+a box for the 11-digit code or the QR text; the hub hands the server the Thread network (from
+the OTBR's REST API) and Wi-Fi, then commissions. Refusals: `invalid_code`, `wrong_code`,
+`not_found`, `unreachable`, `untrusted` (new ack codes). *Found on the way:* the server refuses
+devices with **test certificates** unless it runs with `--enable-test-net-dcl`; Forge boards
+carry test certificates (§4), so the hub's server runs with it.
+*Checked:* 11 tests against a simulated server; the full suite (300 passed); end to end on this
+Mac against the real matter.js server and a matter.js virtual plug + temperature sensor
+(on-network, no radio): a wrong code refused `invalid_code`, the right code paired (91 s, most
+of it finding the device on the Mac's network), readings, a command acked in 0.1 s, a switch
+at the device a reading only, a rename written to the device's NodeLabel; and the same again
+from the dashboard in a browser. *Not done:* the OTBR on an ESP32-H2 radio and a Thread device
+paired over Bluetooth (bench); the hub image that runs the three programs (step 1b); the Forge
+`radio: thread` sketches.
 
 ---
 

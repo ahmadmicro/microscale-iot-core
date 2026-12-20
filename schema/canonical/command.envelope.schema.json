@@ -65,7 +65,7 @@
         },
         "err": {
           "type": "string",
-          "description": "Why it was refused. Known codes: min_off_time, min_on_time, max_cycles, outranked, not_writable, out_of_range, safe_mode, unreachable, device_error.",
+          "description": "Why it was refused. Known codes: min_off_time, min_on_time, max_cycles, outranked, not_writable, out_of_range, safe_mode, unreachable, device_error; v1.4, pairing by code: not_found, wrong_code, invalid_code, untrusted.",
           "examples": ["min_off_time", "outranked", "safe_mode"]
         },
         "retry_after": {

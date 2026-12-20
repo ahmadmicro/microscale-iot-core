@@ -48,6 +48,7 @@ CARD_KEYS = {
     "history", "alert", "min", "max", "warn", "channel",
     "metric", "device", "bucket", "hours", "refresh", "stream",
     "hub", "seconds", "watch",                     # pair card
+    "matter", "code", "zigbee",                    # pair card: a Matter controller on the hub
 }
 PAGE_KEYS = {"name", "cards", "roles"}
 
@@ -79,6 +80,8 @@ def expand(spec: dict) -> None:
                 card.setdefault("write", base + "/cmd")
                 card.setdefault("watch", f"ms/{site}/+/$meta")
                 card.setdefault("seconds", 120)
+                if card.get("matter"):
+                    card.setdefault("code", f"ms/{site}/{card['hub']}/main/hub.pair_code")
 
 
 def validate(spec: dict) -> list[str]:
@@ -124,6 +127,12 @@ def validate(spec: dict) -> list[str]:
                     continue
                 if not 1 <= int(card.get("seconds", 120)) <= 254:
                     errors.append(f"{where}: seconds must be 1-254 (Zigbee's limit)")
+                if card.get("code") and site:
+                    err = check_topic(card["code"] + "/cmd", site, cmd=True)
+                    if err:
+                        errors.append(f"{where}: code: {err}")
+                if card.get("zigbee") is False and not card.get("code"):
+                    errors.append(f"{where}: a pair card with zigbee: false needs matter: true")
             bind = card.get("bind")
             if not bind:
                 errors.append(f"{where}: missing `bind`")

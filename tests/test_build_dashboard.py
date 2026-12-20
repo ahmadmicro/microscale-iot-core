@@ -107,6 +107,20 @@ def test_a_pair_card_without_a_hub_or_with_too_long_a_window_is_refused():
     assert any("1-254" in e for e in validate(spec))
 
 
+def test_a_pair_card_on_a_matter_hub_gets_the_pairing_code_topic(tmp_path):
+    src = tmp_path / "s.yaml"
+    src.write_text(yaml.safe_dump(_pair_spec({"type": "pair", "title": "Add a device", "hub": "hub-01",
+                                              "matter": True})))
+    card = json.loads(build(src, None, tmp_path).read_text())["pages"][0]["cards"][0]
+    assert card["code"] == "ms/forge-a1/hub-01/main/hub.pair_code"
+    assert card["bind"] == "ms/forge-a1/hub-01/main/hub.permit_join"      # Zigbee joining stays
+    # a Matter-only hub hides the Zigbee button, and must have the code box
+    from build_dashboard import expand
+    spec = _pair_spec({"type": "pair", "title": "Add", "hub": "hub-01", "zigbee": False})
+    expand(spec)
+    assert any("matter: true" in e for e in validate(spec))
+
+
 def test_unknown_card_key_fails():
     """An unquoted comma in a YAML flow mapping silently splits a value into a stray key:
     `{ title: Site load, last 24 h, metric: ... }` yields title "Site load" plus the key

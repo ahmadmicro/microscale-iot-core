@@ -1,10 +1,10 @@
-// GENERATED from schema/canonical/metrics.yaml v1.3 by tools/gen_fw_registry.py
+// GENERATED from schema/canonical/metrics.yaml v1.4 by tools/gen_fw_registry.py
 // Do not edit - re-run the generator after a registry change.
 #pragma once
 
 namespace iotcore {
 
-static const char* const REGISTRY_VERSION = "1.3";
+static const char* const REGISTRY_VERSION = "1.4";
 
 enum ValueType { IOT_NUMBER, IOT_BOOL, IOT_STRING };
 
@@ -89,6 +89,7 @@ static const MetricInfo METRICS[] = {
   {"security.transcript", "text", false, IOT_STRING, nullptr},
   {"hub.children", "1", false, IOT_NUMBER, nullptr},
   {"hub.permit_join", "s", true, IOT_NUMBER, nullptr},
+  {"hub.pair_code", "text", true, IOT_STRING, nullptr},
   {"device.relay", "enum", true, IOT_STRING, "off|on"},
   {"device.name", "text", true, IOT_STRING, nullptr},
   {"device.online", "bool", false, IOT_BOOL, nullptr},

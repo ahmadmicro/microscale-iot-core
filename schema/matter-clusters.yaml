@@ -1,0 +1,37 @@
+# Matter cluster attributes -> canonical metrics, for adapters/matter_controller_bridge.py
+# (docs/radios.md §4). A certified Matter device is standard by definition, so this one table
+# covers every maker's sensors and plugs: no per-model converters as Zigbee needs.
+#
+# Keys are "<cluster id>/<attribute id>" as the Matter server names them ("1/6/0" is endpoint 1,
+# cluster 6, attribute 0). Per row:
+#   metric    the canonical metric
+#   scale     multiply the raw value (Matter's units are 0.01 °C, 0.01 %, mV, mA, mW, mWh...)
+#   convert   a named conversion instead of scale (see the bridge's CONVERSIONS)
+#   writable  the bridge accepts commands for it (only OnOff: on / off)
+#   when      only on an endpoint of one of these Matter device types (BooleanState is a contact
+#             sensor on one device type and a leak sensor on another)
+# A null value (the sensor has no reading yet) is never published.
+#
+# Matter spec 1.4 cluster ids: OnOff 6, PowerSource 47, BooleanState 69, Illuminance 1024,
+# Temperature 1026, Pressure 1027, RelativeHumidity 1029, OccupancySensing 1030,
+# CarbonDioxideConcentration 1037, ElectricalPowerMeasurement 144, ElectricalEnergyMeasurement 145.
+
+"6/0":     { metric: device.relay, convert: on_off, writable: true }       # OnOff.OnOff
+"1026/0":  { metric: environment.temperature, scale: 0.01 }                # MeasuredValue, 0.01 °C
+"1029/0":  { metric: environment.humidity, scale: 0.01 }                   # MeasuredValue, 0.01 %RH
+"1027/0":  { metric: environment.pressure, scale: 1 }                      # MeasuredValue, 0.1 kPa = 1 hPa
+"1024/0":  { metric: environment.illuminance, convert: matter_lux }        # 10000·log10(lx) + 1
+"1030/0":  { metric: environment.occupancy, convert: occupied }            # Occupancy bitmap, bit 0
+"1037/0":  { metric: environment.co2, scale: 1 }                           # MeasuredValue, ppm (float)
+"47/12":   { metric: device.battery, scale: 0.5 }                          # BatPercentRemaining, 0.5 %
+"144/4":   { metric: electrical.voltage, scale: 0.001 }                    # Voltage, mV
+"144/5":   { metric: electrical.current, scale: 0.001 }                    # ActiveCurrent, mA
+"144/8":   { metric: electrical.active_power, scale: 0.001 }               # ActivePower, mW
+"144/14":  { metric: electrical.frequency, scale: 0.001 }                  # Frequency, mHz
+"145/1":   { metric: electrical.energy, convert: energy_mwh }              # CumulativeEnergyImported {energy: mWh}
+"145/2":   { metric: electrical.energy_export, convert: energy_mwh }       # CumulativeEnergyExported
+
+# BooleanState.StateValue: what true means depends on the device type.
+"69/0":
+  - { metric: environment.contact, convert: contact, when: [0x0015] }      # Contact Sensor: true = closed
+  - { metric: environment.leak, convert: bool, when: [0x0043] }            # Water Leak Detector: true = leak

@@ -146,13 +146,33 @@
   // ---- "Add a device": open joining on a radio hub (docs/radios.md §3) ----
   // Binds the hub's hub.permit_join (seconds of joining left), writes the seconds to open it
   // and 0 to close it, and watches every device descriptor in the site to show which devices
-  // reach the site through this hub and which joined while it was open.
+  // reach the site through this hub and which joined while it was open. A hub with a Matter
+  // controller (def.code: its hub.pair_code topic) also pairs a Matter device by the code on it.
+  var PAIR_ERRORS = {
+    invalid_code: "That isn't a Matter code. It is the 11 digits printed on the device, or the text under its QR code.",
+    wrong_code: "The device refused that code. Check the digits, or reset the device and try again.",
+    not_found: "No device answered. Switch it on close to the hub, put it in pairing mode (a new or reset device is), and try again.",
+    unreachable: "The device was found but stopped answering. Move it closer to the hub and try again.",
+    untrusted: "This hub does not accept that device's certificate."
+  };
   function makePair(def) {
     var el = card(def.title || "Add a device"); el.classList.add("wide");
-    var status = add(el, "div", "sub", "Pairs a new device with this hub.");
+    var zigbee = def.zigbee !== false;
+    var status = add(el, "div", "sub", zigbee ? "Pairs a new device with this hub." : "");
     var row = add(el, "div", "switch");
     var count = add(row, "span", "sub", "");
     var btn = add(row, "button", "pair-btn", "Add a device");
+    if (!zigbee) btn.hidden = true;
+    var codeMsg = null, codeIn = null, codeBtn = null, pairingId = null;
+    if (def.code) {
+      var codeRow = add(el, "div", "pair-code");
+      codeIn = add(codeRow, "input", "code-input");
+      codeIn.placeholder = "e.g. 3497-011-2332"; codeIn.maxLength = 40;
+      codeIn.setAttribute("aria-label", "Matter pairing code"); codeIn.autocomplete = "off";
+      codeBtn = add(codeRow, "button", "pair-btn", "Pair");
+      codeMsg = add(el, "div", "sub", "A Matter device: type the code printed on it or under its QR code.");
+      if (!canWrite(def)) { codeIn.disabled = true; codeBtn.disabled = true; codeBtn.classList.add("readonly"); }
+    }
     var listEl = add(el, "ul", "hub-devices");
     var left = 0, at = 0, openedAt = 0, before = null;
     var onHub = {}, isNew = {}, editing = null;
@@ -172,7 +192,7 @@
         btn.textContent = "Stop";
         el.classList.add("pairing");
       } else {
-        status.textContent = "Pairs a new device with this hub.";
+        status.textContent = zigbee ? "Pairs a new device with this hub." : "";
         btn.textContent = "Add a device";
         el.classList.remove("pairing");
       }
@@ -221,6 +241,30 @@
       });
       input.focus();
     }
+    function pairByCode() {
+      if (!client || !canWrite(def) || pairingId) return;
+      var raw = codeIn.value.trim(), digits = raw.replace(/[\s-]/g, "");
+      var code = /^MT:/i.test(raw) ? "MT:" + raw.slice(3) : digits;
+      if (!(/^MT:./.test(code) || /^(\d{11}|\d{21})$/.test(code))) {
+        codeMsg.textContent = PAIR_ERRORS.invalid_code; return;
+      }
+      pairingId = "pair-" + Date.now().toString(36);
+      before = Object.assign({}, onHub); openedAt = Date.now();
+      client.publish(def.code + "/cmd", JSON.stringify({ v: code, id: pairingId, by: "dashboard" }), { qos: 1 });
+      codeBtn.disabled = true; codeBtn.classList.add("pending"); el.classList.add("pairing");
+      codeMsg.textContent = "Pairing… this can take two or three minutes. Keep the device switched on, close to the hub.";
+    }
+    function pairResult(ack) {
+      if (!ack || ack.id !== pairingId) return;
+      pairingId = null;
+      codeBtn.disabled = false; codeBtn.classList.remove("pending"); el.classList.remove("pairing");
+      if (ack.ok) { codeIn.value = ""; codeMsg.textContent = "Paired. It is in the list below: give it a name."; }
+      else codeMsg.textContent = PAIR_ERRORS[ack.err] || "Pairing failed. Try again.";
+    }
+    if (def.code) {
+      codeBtn.addEventListener("click", pairByCode);
+      codeIn.addEventListener("keydown", function (e) { if (e.key === "Enter") pairByCode(); });
+    }
     btn.addEventListener("click", function () {
       if (!client || !canWrite(def)) return;
       var open = remaining() > 0;
@@ -232,7 +276,9 @@
     var timer = setInterval(paint, 1000);
     paint();
     return { def: def, el: el,
-      update: function (env) {
+      topics: [def.bind].concat(def.code ? [def.code + "/ack"] : []),
+      update: function (env, topic) {
+        if (def.code && topic === def.code + "/ack") { pairResult(env); return; }
         left = Math.round(+env.v) || 0; at = Date.now();
         btn.classList.remove("pending");
         paint();

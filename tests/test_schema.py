@@ -66,7 +66,7 @@ V1_0_WRITABLE = {"device.relay", "light.brightness", "light.color_temp", "light.
 # ---- registry sanity ----
 
 def test_registry_loads_and_is_wellformed():
-    assert schema.SCHEMA_VERSION == "1.3"
+    assert schema.SCHEMA_VERSION == "1.4"
     for metric in schema._METRICS:
         assert schema.canonical_unit(metric), metric
         assert schema.kind(metric) in ("gauge", "counter", "state"), metric
@@ -135,6 +135,7 @@ def test_writable_metrics_are_the_control_plane():
         "inverter.grid_charge", "inverter.output_priority", "inverter.charge_priority",
         "grid.import_limit", "genset.command",
         "hub.permit_join",                              # v1.3: "Add a device"
+        "hub.pair_code",                                # v1.4: pair a Matter device by its code
         "device.name",                                  # v1.3: "Name it"
     }
 

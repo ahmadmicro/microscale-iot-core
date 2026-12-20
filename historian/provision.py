@@ -87,7 +87,7 @@ CREATE INDEX IF NOT EXISTS hub_children_hub ON hub_children (site, hub);
 
 ROLES = ("device", "hub")
 # radio -> the prefix of a child id made from its radio address (docs/radios.md §2)
-RADIOS = {"zigbee": "zb", "thread": "th", "lora": "lora", "ble": "ble", "ha": "ha"}
+RADIOS = {"zigbee": "zb", "thread": "th", "lora": "lora", "ble": "ble", "ha": "ha", "matter": "mt"}
 
 _ready = False
 
