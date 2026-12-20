@@ -63,7 +63,8 @@ A hub leaves the bench with no key. It has a **serial**, a **factory secret** on
    released hub's key is refused, so it goes back to asking with its secret.
 
 `GET /api/hubs/stock/<serial>` shows a hub's state: where it is claimed, by whom, when it
-collected its key.
+collected its key. `GET /api/hubs/stock?site=<site>` lists the hubs claimed into a site, including
+one still in its box (no key collected yet): Forge's "Your hubs" page reads it.
 
 ## Installing one (today, by hand)
 

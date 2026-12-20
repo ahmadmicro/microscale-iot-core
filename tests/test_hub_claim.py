@@ -56,6 +56,8 @@ def test_stock_claim_collect_release(client):  # noqa: F811
     r = client.post("/hubs/claim", json={"code": typed, "site": "shop-a", "claimed_by": "forge:acct1"},
                     headers=AUTH)
     assert r.status_code == 200 and r.json() == {"site": "shop-a", "hub": serial, "already": False}
+    waiting = client.get("/hubs/stock", params={"site": "shop-a"}, headers=AUTH).json()
+    assert [(h["serial"], h["key_sent_at"]) for h in waiting] == [(serial, None)]
     assert client.post("/hubs/claim", json={"code": code, "site": "shop-a"}, headers=AUTH).json()["already"]
     assert client.post("/hubs/claim", json={"code": code, "site": "shop-b"}, headers=AUTH).status_code == 409
 
@@ -74,6 +76,11 @@ def test_stock_claim_collect_release(client):  # noqa: F811
     assert client.delete(f"/keys/shop-a/{serial}", headers=AUTH).status_code == 200
     assert client.post("/hub/claim", json=collect).status_code == 409
 
+    listed = client.get("/hubs/stock", params={"site": "shop-a"}, headers=AUTH)
+    assert listed.status_code == 200 and [h["serial"] for h in listed.json()] == [serial]
+    assert listed.json()[0]["key_sent_at"]
+    assert client.get("/hubs/stock", params={"site": "shop-b"}, headers=AUTH).json() == []
+    assert client.get("/hubs/stock", params={"site": "shop-a"}).status_code == 401
     status = client.get(f"/hubs/stock/{serial}", headers=AUTH).json()
     assert status["site"] == "shop-a" and status["claimed_by"] == "forge:acct1" and status["key_sent_at"]
 

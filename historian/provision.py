@@ -469,6 +469,19 @@ def _stock_row(cur, serial: str) -> dict:
     return row
 
 
+@router.get("/hubs/stock")
+def stock_for_site(site: str, authorization: str | None = Header(None)):
+    """The hubs claimed into a site, collected their key or not (a hub claimed a moment ago,
+    still in its box, is on the list too)."""
+    _require_provisioner(authorization)
+    site = _check_id("site", site)
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT serial, note, made_at, site, claimed_at, claimed_by, key_sent_at "
+                    "FROM hub_stock WHERE site=%s ORDER BY claimed_at, serial", (site,))
+        return cur.fetchall()
+
+
 @router.get("/hubs/stock/{serial}")
 def stock_status(serial: str, authorization: str | None = Header(None)):
     _require_provisioner(authorization)
