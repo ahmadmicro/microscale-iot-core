@@ -71,6 +71,8 @@ METRICS = {
     "security.motion": ("bool", False),
     "security.vehicles": ("1", False),
     "security.recording": ("bool", False),
+    "security.sound": ("enum", False),
+    "security.transcript": ("text", False),
     "hub.children": ("1", False),
     "hub.permit_join": ("s", True),
     "device.relay": ("enum", True),

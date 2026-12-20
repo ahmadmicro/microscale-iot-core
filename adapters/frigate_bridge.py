@@ -16,12 +16,18 @@ What maps to what:
     frigate/<zone>/<label>               count -> same metric, on the zone's channel
     frigate/<camera>/motion              ON/OFF -> security.motion
     frigate/<camera>/recordings/state    ON/OFF -> security.recording
+    frigate/<camera>/audio/<label>       ON/OFF -> security.sound (`sounds` map; most urgent wins)
+    frigate/<camera>/audio/transcription text -> security.transcript, ONLY with `transcription: true`
     frigate/<camera>/status/<role>       any role "online" -> $online (Frigate 0.18+)
     frigate/stats                        camera_fps > 0 -> $online (older Frigate)
     frigate/available                    not "online" -> every camera $online false
 
 Read-only: nothing is written back to Frigate. Video never passes through MQTT — live view
 and recordings are served by Frigate's own go2rtc/HTTP API, not by the canonical contract.
+What was SAID is a per-camera decision: Frigate's transcripts stay on site (searchable in
+Frigate) unless that camera's row sets `transcription: true`, which forwards them as
+security.transcript — never retained on the broker, so a late subscriber does not receive
+the last thing someone said.
 """
 from __future__ import annotations
 
@@ -50,6 +56,23 @@ DEFAULT_OBJECTS: dict[str, str] = {
     "truck": "security.vehicles",
 }
 
+# Frigate audio label -> security.sound category. Frigate's model knows hundreds of labels;
+# a site listens for a few (frigate config `audio.listen`) and this folds them into the
+# contract's fixed categories. Overridable in config.
+DEFAULT_SOUNDS: dict[str, str] = {
+    "fire_alarm": "alarm", "smoke_detector": "alarm", "siren": "alarm", "car_alarm": "alarm",
+    "gunshot": "gunshot",
+    "shatter": "glass_break", "breaking": "glass_break", "glass": "glass_break",
+    "yell": "shouting",
+    "speech": "speech",
+    "bark": "animal",
+}
+
+# audio/<x> topics that are not sound labels (transcription is handled on its own, below)
+_NOT_SOUNDS = {"all", "dBFS", "rms", "state", "set", "transcription"}
+
+TRANSCRIPT_MAX = 2000         # characters; a runaway transcript must not become a huge reading
+
 # Two-level camera topics that are not object labels. `all` is Frigate's own total across
 # labels — summing it with the per-label counts would double every object.
 _NOT_LABELS = {"motion", "all", "review_status"}
@@ -66,6 +89,10 @@ class Camera:
         self.zones: dict[str, str] = {str(z): str(ch) for z, ch in (cfg.get("zones") or {}).items()}
         self.online: bool | None = None
         self.status: dict[str, str] = {}                 # role -> online/offline/disabled
+        self.sounds_on: set[str] = set()                 # Frigate audio labels heard now
+        self.audio = bool(cfg.get("audio", False))       # camera has a mic + audio detection
+        # forward what was said to the canonical side — off unless the client agreed to it
+        self.transcription = bool(cfg.get("transcription", False))
 
 
 class FrigateBridge:
@@ -74,6 +101,12 @@ class FrigateBridge:
         self.site: str = cfg["site"]
         self.base: str = cfg.get("frigate_base", "frigate")
         self.objects: dict[str, str] = dict(cfg.get("objects") or DEFAULT_OBJECTS)
+        self.sounds: dict[str, str] = dict(cfg.get("sounds") or DEFAULT_SOUNDS)
+        # registry order IS urgency order: "none" first, then most urgent
+        self._urgency = schema.enum_values("security.sound") or []
+        for category in self.sounds.values():
+            if category not in self._urgency:
+                raise schema.SchemaError(f"sounds maps to unknown category {category!r}")
         for metric in self.objects.values():
             if not schema.is_metric(metric):
                 raise schema.SchemaError(f"objects maps to unknown metric {metric!r}")
@@ -130,12 +163,12 @@ class FrigateBridge:
         return [self._client, *(c for c, _ in self._extra)]
 
     def _publish_reading(self, c: Camera, metric: str, value: Any, *,
-                         channel: str = "main") -> None:
+                         channel: str = "main", retain: bool = True) -> None:
         key = (c.device_id, channel, metric)
         self._seq[key] = self._seq.get(key, 0) + 1
         payload = json.dumps(schema.build_envelope(metric, value, seq=self._seq[key]))
         for client in self._canonical_clients():
-            client.publish(f"{self._base(c)}/{channel}/{metric}", payload, qos=1, retain=True)
+            client.publish(f"{self._base(c)}/{channel}/{metric}", payload, qos=1, retain=retain)
 
     def _publish_online(self, c: Camera, online: bool) -> None:
         if c.online is online:           # stats arrive every minute; only publish a change
@@ -147,8 +180,12 @@ class FrigateBridge:
 
     def _descriptor(self, c: Camera) -> dict[str, Any]:
         counted = sorted(set(self.objects.values()))
-        channels = [{"id": "main",
-                     "points": counted + ["security.motion", "security.recording"]}]
+        main = counted + ["security.motion", "security.recording"]
+        if c.audio:
+            main.append("security.sound")
+        if c.audio and c.transcription:
+            main.append("security.transcript")
+        channels = [{"id": "main", "points": main}]
         channels += [{"id": ch, "label": zone, "points": counted} for zone, ch in c.zones.items()]
         desc = {
             "schema_version": schema.SCHEMA_VERSION,
@@ -185,6 +222,8 @@ class FrigateBridge:
         for c in self.cameras:
             client.subscribe(f"{self.base}/{c.name}/recordings/state", qos=1)
             client.subscribe(f"{self.base}/{c.name}/status/+", qos=1)
+            if c.audio:
+                client.subscribe(f"{self.base}/{c.name}/audio/+", qos=1)
 
     def _on_src_connect(self, client, userdata, flags, rc):  # noqa: ANN001
         self._subscribe_source(client)
@@ -216,6 +255,16 @@ class FrigateBridge:
             if c is not None:
                 self._publish_reading(c, "security.recording", payload.upper() == "ON")
             return
+        if len(parts) == 3 and parts[1] == "audio":
+            c = self._by_name.get(parts[0])
+            if c is not None and c.audio:
+                if parts[2] == "transcription":
+                    if c.transcription and payload:
+                        self._publish_reading(c, "security.transcript",
+                                              payload[:TRANSCRIPT_MAX], retain=False)
+                else:
+                    self._handle_sound(c, parts[2], payload)
+            return
         if len(parts) == 3 and parts[1] == "status":
             c = self._by_name.get(parts[0])
             if c is not None:
@@ -245,6 +294,22 @@ class FrigateBridge:
                 # camera_fps is frames actually arriving from the camera; a stream that has
                 # dropped reads 0 while Frigate itself stays up
                 self._publish_online(c, float(stats.get("camera_fps") or 0) > 0)
+
+    def _handle_sound(self, c: Camera, label: str, payload: str) -> None:
+        if label in _NOT_SOUNDS or label not in self.sounds:
+            return
+        before = self._loudest(c)
+        if payload.upper() == "ON":
+            c.sounds_on.add(label)
+        else:
+            c.sounds_on.discard(label)
+        now = self._loudest(c)
+        if now != before:     # Frigate repeats ON while a sound continues; publish changes only
+            self._publish_reading(c, "security.sound", now)
+
+    def _loudest(self, c: Camera) -> str:
+        heard = {self.sounds[label] for label in c.sounds_on}
+        return next((cat for cat in self._urgency[1:] if cat in heard), "none")
 
     def _handle_count(self, scope: str, label: str, payload: str) -> None:
         metric = self.objects.get(label)

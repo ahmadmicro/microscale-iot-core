@@ -1,0 +1,35 @@
+# CANDIDATE — gate passes on vendor documentation (RTSP + ONVIF + ISAPI); bench-eval pending.
+model: hikvision.ds-2cd2043g2-i   # Hikvision DS-2CD2043G2-I — outdoor bullet, 4 MP AcuSense, PoE
+aliases: [hikvision.ds-2cd2043g2-iu, hikvision.ds-2cd2143g2-i, hikvision.ds-2cd2343g2-i, hikvision.ds-2cd2047g2-l,
+          hilook.ipc-b140h]       # dome, turret, ColorVu; Hilook = Hikvision's budget line
+class: Cat1                    # video sensor endpoint
+interface: rtsp+onvif          # plus ISAPI (HTTP) for recordings, events and config
+metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+audio: { mic: false, speaker: false }   # the -IU variant adds a mic — buy -IU
+gate:
+  stock: >-
+    PASS (documented) — RTSP, ONVIF Profile S/G/T and ISAPI are all local. The Hik-Connect
+    cloud is optional and should be OFF. Confirm with the class probe, WAN unplugged.
+benchmark: TBD (night image vs Reolink RLC-510A at 15 m, detection recall, ONVIF playback)
+adapter: adapters/frigate_bridge.py (config row); ISAPI for SD/NVR recordings if needed
+procurement:
+  supplier: TBD — Lagos installer/distributor channel (the reason this tier exists)
+  landed_unit_cost: TBD
+  certification: TBD (SONCAP) — ask the distributor; the local channel usually holds it
+notes: |
+  - Audio: the "U" suffix means a built-in microphone. The -I has none, so specify **-IU**
+    wherever sound detection (security.sound) is wanted — the test kit uses the -IU.
+  - No default password: activate on first boot via the web UI or SADP, and set the password
+    there — it is the RTSP/ISAPI credential too.
+  - Streams: rtsp://<user>:<pass>@<ip>:554/Streaming/Channels/101 (main), /102 (sub).
+  - ONVIF is OFF by default and has its OWN user list: Configuration > Network > Advanced >
+    Integration Protocol — enable it and add an ONVIF user, or Frigate's ONVIF calls fail
+    even with the right admin password. The single most common Hikvision integration trap.
+  - Turn OFF H.264+/H.265+ ("smart codec"): the variable GOP it produces upsets recording and
+    WebRTC. Plain H.264 on the sub stream; H.264 or H.265 on main.
+  - Disable Platform Access (Hik-Connect) and UPnP. Mandatory isolation rule applies: camera
+    VLAN with no internet route — see _class.cameras.
+  - Security record: CVE-2021-36260 (unauthenticated command injection) was exploited at scale.
+    Check the firmware is past the fix on every unit received; stock can be old.
+  - NDAA Section 889 restricted; US FCC refused new authorisations in 2022. Record per client
+    whether either applies (US-funded NGOs, DFIs, US subsidiaries) BEFORE quoting this tier.

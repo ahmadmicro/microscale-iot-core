@@ -123,6 +123,7 @@ class Adapter:
         self._client = make_client(f"{site}.{device_id}", self._broker,
                                    username=username, password=password)
         self._client.on_connect = self._on_connect
+        self._client.on_disconnect = self._on_disconnect
         self._client.on_message = self._on_message
         self._client.will_set(self._topic_meta_online(), payload="false", qos=1, retain=True)
 
@@ -187,13 +188,32 @@ class Adapter:
         self._stopping = True
 
     def run(self) -> None:
+        """Poll and publish until stopped, SURVIVING transient network failure.
+
+        A dropped TLS socket raises out of publish(). Letting that escape ends the loop for
+        good: the adapter stops reporting permanently, and because the spool only fills
+        while the adapter is alive and disconnected, store-and-forward never engages either.
+        A device simply goes quiet and nothing says so. So a failed tick marks the adapter
+        disconnected and continues; paho reconnects underneath, _on_connect republishes the
+        descriptor and replays whatever spooled in the meantime.
+        """
         self._stopping = False
-        self._client.connect(self.host, self.port, keepalive=30)
+        self._client.reconnect_delay_set(min_delay=1, max_delay=60)
+        try:
+            self._client.connect(self.host, self.port, keepalive=30)
+        except OSError as e:
+            print(f"[{self.device_id}] initial connect failed ({e}); retrying in background")
         self._client.loop_start()
         try:
             while not self._stopping:
                 if self._connected:
-                    self._tick()
+                    try:
+                        self._tick()
+                    except Exception as e:                       # noqa: BLE001
+                        # Readings taken from here on spool instead, and replay on reconnect.
+                        self._connected = False
+                        print(f"[{self.device_id}] publish failed ({type(e).__name__}: {e}); "
+                              f"buffering until the connection returns")
                 time.sleep(self.poll_interval)
         except KeyboardInterrupt:
             pass
@@ -201,6 +221,12 @@ class Adapter:
             self._publish(self._topic_meta_online(), "false", retain=True)
             self._client.loop_stop()
             self._client.disconnect()
+
+    def _on_disconnect(self, client, userdata, rc):  # noqa: ANN001
+        """Mark disconnected so readings spool rather than being written to a dead socket."""
+        self._connected = False
+        if rc != 0:
+            print(f"[{self.device_id}] connection lost (rc={rc}); reconnecting")
 
     def _on_connect(self, client, userdata, flags, rc):  # noqa: ANN001
         self._connected = True

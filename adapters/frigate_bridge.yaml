@@ -20,11 +20,24 @@ objects:
   motorcycle: security.vehicles
   truck: security.vehicles
 
+# Frigate audio label -> security.sound category; omit for the defaults (alarms, gunshot,
+# glass breaking, yell, speech, bark). Only labels Frigate's `audio.listen` includes arrive.
+sounds:
+  fire_alarm: alarm
+  smoke_detector: alarm
+  car_alarm: alarm
+  shatter: glass_break
+  gunshot: gunshot
+  yell: shouting
+  speech: speech
+  bark: animal
+
 cameras:
   front-gate:
     name: front_gate           # Frigate camera name
     model: reolink.rlc-510a
     area: perimeter
+    audio: true                # mic + Frigate audio detection -> security.sound
     zones:                     # Frigate zone -> canonical channel on this device
       driveway: driveway
       pedestrian_gate: ped-gate
@@ -32,7 +45,12 @@ cameras:
     name: shop_floor
     model: tapo.c210
     area: shop
+    audio: true
+    # Forward transcripts to the cloud (security.transcript). Off by default: they stay on
+    # site in Frigate. Turn on only where the client has agreed in writing.
+    transcription: false
   rear-yard:
     name: rear_yard
     model: reolink.rlc-823a
     area: perimeter
+    audio: true

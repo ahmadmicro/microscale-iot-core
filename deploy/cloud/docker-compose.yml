@@ -2,7 +2,9 @@
 #
 #   nginx (TLS)  ─┬─  /s/<site>/…  per-client dashboards (PWA)
 #                 ├─  /mqtt        MQTT-over-WebSocket → EMQX
-#                 └─  /api/…       historian read API
+#                 ├─  /api/…       historian read API
+#                 └─  /video/<site>/  camera signalling → that site's go2rtc (WireGuard)
+#   nginx stream  ─── 20000+N tcp/udp  camera media relay → site N's go2rtc (WireGuard)
 #   EMQX (JWT + per-client topic ACLs)  ←  edge gateways / devices (1883: VPN/LAN only)
 #   TimescaleDB  ←  sink (ms/# → history)
 #
@@ -28,6 +30,11 @@ services:
       EMQX_AUTHENTICATION__1__ACL_CLAIM_NAME: acl
       EMQX_AUTHORIZATION__NO_MATCH: deny
       EMQX_AUTHORIZATION__DENY_ACTION: ignore
+      # Bulk-replay headroom. The default queue is 1000 messages per subscriber: a gateway
+      # replaying a long outage spool overruns it and the broker DROPS the excess silently,
+      # which loses exactly the data store-and-forward exists to protect. Mirrors
+      # max_queued_messages in deploy/mosquitto.conf.
+      EMQX_MQTT__MAX_MQUEUE_LEN: "200000"
     volumes:
       - emqx-data:/opt/emqx/data
     restart: unless-stopped
@@ -73,12 +80,18 @@ services:
       # host owns 80/443 and reverse-proxies to us (deploy.sh init --behind-proxy).
       - "${BIND_ADDR:-0.0.0.0}:${HTTP_PORT:-80}:80"
       - "${BIND_ADDR:-0.0.0.0}:${HTTPS_PORT:-443}:443"
+      # camera media, one port per camera site (20000 + its --video-index). NOT behind
+      # BIND_ADDR: browsers must reach these directly — a reverse proxy cannot carry WebRTC.
+      - "${VIDEO_PORTS:-20002-20063}:${VIDEO_PORTS:-20002-20063}/tcp"
+      - "${VIDEO_PORTS:-20002-20063}:${VIDEO_PORTS:-20002-20063}/udp"
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
     volumes:
       # ./nginx/templates (HTTP) until a certificate exists, then ./nginx/templates-https —
       # `./deploy.sh tls` flips this for you
       - ${NGINX_TEMPLATE_DIR:-./nginx/templates}:/etc/nginx/templates:ro
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro   # adds stream{} for camera media
+      - ./video:/etc/nginx/video:ro                    # per-site camera routes (onboard_site.py)
       - ../../dashboard:/srv/pwa:ro                   # shared PWA shell (app.js, style.css, …)
       - ./dashboards:/srv/sites:ro                    # per-site built specs (dashboard.json)
       - ./landing:/srv/landing:ro                    # public landing page at /

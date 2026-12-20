@@ -54,6 +54,14 @@ rules:
     4K/8 MP main streams are usually H.265, which browsers will not play over WebRTC. Use the
     sub stream for live dashboard tiles, the main stream for recording; transcode in go2rtc only
     when a full-resolution live view is genuinely required (it costs real CPU).
+  audio: >-
+    On by default: recordings keep sound, Frigate's sound detection feeds security.sound
+    (alarm, gunshot, glass breaking, shouting, voices, animal), and transcription runs on the
+    edge box. Transcripts reach the cloud (security.transcript) only from cameras whose bridge
+    row sets `transcription: true`. Signage that mentions audio and the client's written
+    acceptance are a go-live checklist item (docs/cameras.md, Audio). Each entry records
+    `audio: {mic, speaker}` — a camera without a mic needs `audio: { enabled: false }` in
+    Frigate.
   isolation: >-
     Cameras on their own VLAN with no internet route and no port-forwarding. Frigate is the
     only thing that talks to them. Mandatory for Hikvision/Dahua; good practice for all.
@@ -67,7 +75,7 @@ tiers:
                                                  reolink-rlc-823a, reolink-doorbell-poe] }
   commercial:
     brand: Hikvision / Dahua (and Imou, Dahua's consumer line)
-    entries: []                # promote models here once bench-evaluated
+    entries: [hikvision-ds-2cd2043g2-i, dahua-ipc-hfw2441s-s]   # benched head to head
     note: >-
       Dominant in the Lagos installer channel — spares, technicians and SONCAP paths already
       exist — and the deepest local APIs (ISAPI / CGI, ONVIF Profile G playback). Against: NDAA

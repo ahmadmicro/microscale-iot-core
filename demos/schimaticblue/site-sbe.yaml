@@ -1,0 +1,93 @@
+# Dashboard AUTHORING spec for the SchimaticBlue demonstration site.
+# Compiled and validated by tools/build_dashboard.py. Never edit dashboard.json by hand.
+#
+#   python tools/build_dashboard.py demos/schimaticblue/site-sbe.yaml \
+#       --theme demos/schimaticblue/theme-sbe.yaml
+#
+# Every bind topic below is checked at build time against the frozen v1.0 metric registry,
+# so a typo in a metric name or a write to a non-writable point fails the build rather
+# than producing a dead card in front of a client.
+title: Demonstration Site
+site: sbe-demo
+broker: ws://localhost:9001/mqtt
+api: http://localhost:8090
+defaultRole: operator
+theme: { brand: "#1d4ed8", mode: auto }
+
+pages:
+  - name: Overview
+    cards:
+      - { type: metric, title: Site Load, format: power, history: "60",
+          bind: ms/sbe-demo/main-meter/main/electrical.active_power }
+      - { type: source-split, title: Supply Source,
+          bind: ms/sbe-demo/main-meter/main/electrical.active_power }
+      - { type: gauge, title: Incoming Voltage, min: 200, max: 250, warn: [210, 245],
+          bind: ms/sbe-demo/main-meter/main/electrical.voltage }
+      - { type: metric, title: Generator,
+          bind: ms/sbe-demo/genset-01/main/genset.state }
+      - { type: metric, title: Diesel Tank, format: percent, alert: { below: 0.15 },
+          bind: ms/sbe-demo/tank-01/main/fuel.level_fraction }
+      - { type: switch, title: Non-essential Load, writeRoles: [operator],
+          bind: ms/sbe-demo/relay-nonessential/main/device.relay,
+          write: ms/sbe-demo/relay-nonessential/main/device.relay/cmd }
+
+  - name: Energy
+    cards:
+      - { type: metric, title: HVAC, format: power, history: "60",
+          bind: ms/sbe-demo/submeter-hvac/main/electrical.active_power }
+      - { type: metric, title: Production Hall, format: power, history: "60",
+          bind: ms/sbe-demo/submeter-production/main/electrical.active_power }
+      - { type: metric, title: Site Import, format: energy,
+          bind: ms/sbe-demo/main-meter/main/electrical.energy }
+      - { type: metric, title: HVAC Energy, format: energy,
+          bind: ms/sbe-demo/submeter-hvac/main/electrical.energy }
+      - { type: metric, title: Production Energy, format: energy,
+          bind: ms/sbe-demo/submeter-production/main/electrical.energy }
+      - { type: metric, title: Power Factor, format: number,
+          bind: ms/sbe-demo/main-meter/main/electrical.power_factor }
+
+  - name: Carbon
+    cards:
+      - { type: source-split, title: "Scope 2 (grid) vs Scope 1 (generator)",
+          bind: ms/sbe-demo/main-meter/main/electrical.active_power }
+      - { type: metric, title: Diesel Consumed, format: number, unit: L,
+          bind: ms/sbe-demo/genset-01/main/fuel.consumed }
+      - { type: metric, title: Generator Run Hours, format: number, unit: h,
+          bind: ms/sbe-demo/genset-01/main/genset.run_hours }
+      - { type: metric, title: Generator Loading, format: percent,
+          bind: ms/sbe-demo/genset-01/main/genset.load_fraction }
+      - { type: metric, title: Water Consumed, format: number, unit: "m3",
+          bind: ms/sbe-demo/water-01/main/flow.volume_total }
+      - { type: metric, title: Water Flow, format: number, unit: "m3/h",
+          bind: ms/sbe-demo/water-01/main/flow.volumetric }
+
+  - name: Environment
+    cards:
+      - { type: metric, title: Office Temperature, format: temperature,
+          bind: ms/sbe-demo/env-office-01/main/environment.temperature }
+      - { type: metric, title: Office Humidity, format: percent,
+          bind: ms/sbe-demo/env-office-01/main/environment.humidity }
+      - { type: metric, title: Plant Temperature, format: temperature,
+          bind: ms/sbe-demo/env-plant-01/main/environment.temperature }
+      - { type: metric, title: Plant Humidity, format: percent,
+          bind: ms/sbe-demo/env-plant-01/main/environment.humidity }
+      - { type: metric, title: Office Occupancy, format: number,
+          bind: ms/sbe-demo/occ-office-01/main/environment.occupancy }
+      - { type: metric, title: Office Sensor Battery, format: percent,
+          alert: { below: 25 },
+          bind: ms/sbe-demo/env-office-01/main/device.battery }
+
+  - name: History
+    cards:
+      - { type: chart, title: "Site load, last 24 h", metric: electrical.active_power,
+          device: main-meter, bucket: 15 minutes, hours: 24, format: power }
+      - { type: chart, title: "HVAC load, last 24 h", metric: electrical.active_power,
+          device: submeter-hvac, bucket: 15 minutes, hours: 24, format: power }
+      - { type: chart, title: "Production load, last 24 h", metric: electrical.active_power,
+          device: submeter-production, bucket: 15 minutes, hours: 24, format: power }
+      - { type: chart, title: "Office temperature, last 24 h", metric: environment.temperature,
+          device: env-office-01, bucket: 15 minutes, hours: 24, format: temperature }
+      - { type: chart, title: "Diesel consumed, last 48 h", metric: fuel.consumed,
+          device: genset-01, bucket: 1 hour, hours: 48, format: number, unit: L }
+      - { type: chart, title: "Water flow, last 24 h", metric: flow.volumetric,
+          device: water-01, bucket: 15 minutes, hours: 24, format: number, unit: "m3/h" }

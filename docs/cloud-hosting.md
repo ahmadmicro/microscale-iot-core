@@ -36,6 +36,8 @@ A 2 vCPU / 4 GB VPS handles many sites at typical polling rates; give it disk fo
 | **443/tcp** | HTTPS — dashboards, the read API, **and MQTT over WebSocket** for gateways |
 | **80/tcp** | Let's Encrypt renewal (HTTP-01) and the redirect to HTTPS |
 | **22/tcp** | SSH administration — restrict to your own addresses |
+| **51820/udp** | *Camera sites only.* WireGuard from edge boxes ([5b](#5b-camera-sites--remote-live-view)) — sources: anywhere (4G sites have no fixed egress address); the key is the gate |
+| **20002–20063/tcp+udp** | *Camera sites only.* WebRTC media relay, one port per site (20000 + its `--video-index`) — sources: anywhere, since viewers' browsers connect here directly |
 
 **1883 is deliberately not on that list.** Plain MQTT carries the gateway's JWT in
 cleartext, so rather than opening it, point gateways at `wss://<domain>/mqtt` — port 443,
@@ -46,6 +48,18 @@ egress addresses — never `0.0.0.0/0`. The stack ships with `MQTT_BIND_ADDR=127
 under `--behind-proxy` for exactly this reason.
 
 EMQX's admin UI (18083) stays on loopback; reach it through an SSH tunnel.
+
+**Security groups that deny by default** (cloud firewalls, OVH/AWS network ACLs) need every
+row above opened explicitly, and the camera rows open **both TCP and UDP** — UDP is what
+WebRTC prefers, TCP is the fallback when a viewer's network blocks UDP; open only one and video
+either fails or is needlessly slow. The media range is not affected by `BIND_ADDR` or
+`--behind-proxy`: a reverse proxy cannot carry WebRTC, so browsers must reach those ports on
+this host directly. Widening `VIDEO_PORTS` past 63 sites means widening the rule with it.
+
+Nothing needs opening **at the sites**: edge boxes only make outbound connections — 443/tcp
+(MQTT over WSS) and, for camera sites, 51820/udp to this host. If a site's own network
+filters egress, those two are the list. Everything else an edge box serves (Frigate UI 8971,
+WebRTC 8555 for on-site viewers) is for its LAN only.
 
 ## 2. Stand it up
 
@@ -149,6 +163,48 @@ the first open (so a bookmark keeps working without the query string). Reissue b
 command; **revoking one client before expiry means rotating `JWT_SECRET` and reissuing all** —
 which is exactly why dashboard tokens are short-lived and edge tokens are per-site.
 
+## 5b. Camera sites — remote live view
+
+Live video does not go over MQTT. The dashboard's camera tiles talk WebRTC to go2rtc (inside
+Frigate) on the site's edge box, and this host carries both halves of that conversation over
+a WireGuard tunnel, because the box is usually on 4G behind carrier NAT and cannot be reached
+any other way:
+
+```
+browser ──POST /video/<site>/webrtc──► nginx ─/_authz─► token ok? ─► wg ─► edge video-gateway ─► go2rtc
+browser ◄═════ media, <domain>:20000+N ═► nginx stream ═══════════► wg ═════════════════════► go2rtc :8555
+```
+
+- **Signalling** passes the same `/_authz` check as the dashboard and data — one token,
+  scoped to one site. Only `POST` with a bare stream name gets through (go2rtc also accepts
+  source URLs as a stream name, which would make a token a camera-LAN scanner); the edge
+  gateway checks the name again and exposes nothing else of go2rtc.
+- **Media** goes through this host on the site's own port, so video counts against the
+  site's 4G data AND this host's bandwidth: roughly 0.5–1 Mbit/s per viewer on a sub stream.
+  Tiles disconnect when the tab is hidden, which is most of what keeps that bounded.
+
+**Once per host:** `apt install wireguard`, then `/etc/wireguard/wg0.conf` with
+`Address = 10.77.0.1/24`, `ListenPort = 51820` and a `PrivateKey` from `wg genkey`;
+`systemctl enable --now wg-quick@wg0`. Open **51820/udp** and the media range
+**20002–20063 tcp+udp** (`VIDEO_PORTS` in `.env`) in the firewall. nginx runs in a bridge
+container and reaches `10.77.0.N` through the host's routing table — nothing else to set.
+
+**Per camera site**, pick a free slot N (2–63; it is the site's WireGuard address and media
+port, so keep a list):
+
+```bash
+./deploy.sh site acme-lagos --spec sites/acme-lagos.yaml \
+    --video-index 2 --vpn-server-pubkey "$(sudo wg show wg0 public-key)"
+./deploy.sh restart nginx
+```
+
+It writes the site's route and relay under `video/` (gitignored: they name the client) and
+prints the edge box's `wg0.conf` — **it contains a private key; deliver it like a token** —
+the `[Peer]` stanza to append to this host's `wg0.conf` (then
+`sudo wg syncconf wg0 <(sudo wg-quick strip wg0)`), and the two `.env` values for the edge
+box. Add `video: https://<domain>/video/<site>` to the site's dashboard spec. Edge side:
+[edge README, Cameras](../deploy/edge/README.md#cameras-profile-cameras).
+
 ## What isolates one client from another
 
 Verified end-to-end in [`tests/test_emqx_acl.py`](../tests/test_emqx_acl.py) and the cloud
@@ -161,6 +217,9 @@ smoke run:
   readings. Presented to the read API it returns **200 for its own site and 403 for anyone
   else's**.
 - Subscribing outside your scope is refused by the broker (`SUBACK 0x80`), not silently ignored.
+- **Video** follows the same token: a site's token reaches only its own `/video/<site>/`,
+  each edge box's tunnel admits only this host (`AllowedIPs = 10.77.0.1/32`), and one site's
+  box cannot reach another's — the host does not route between peers.
 
 ## Day 2
 

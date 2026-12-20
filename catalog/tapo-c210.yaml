@@ -4,6 +4,7 @@ aliases: [tapo.c200, tapo.c220, tapo.c110]   # C110: same stack, fixed lens
 class: Cat1                    # video sensor endpoint
 interface: rtsp+onvif
 metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+audio: { mic: true, speaker: true }      # two-way talk via go2rtc tapo://
 gate:
   stock: >-
     PASS (documented) — RTSP and ONVIF once a local "Camera Account" is set in the app

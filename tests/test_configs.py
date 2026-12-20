@@ -54,3 +54,5 @@ def test_frigate_example_config_maps_only_known_metrics():
     assert cfg["site"] and cfg["cameras"]
     for metric in cfg["objects"].values():
         assert schema.is_metric(metric), metric
+    for category in cfg["sounds"].values():
+        assert category in schema.enum_values("security.sound"), category

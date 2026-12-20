@@ -3,6 +3,7 @@
   "site": "acme-lagos",
   "broker": "ws://localhost:9001/mqtt",
   "api": "http://localhost:8090",
+  "video": "http://localhost:1984/api",
   "defaultRole": "operator",
   "theme": {
     "brand": "#0a7d55",
@@ -109,6 +110,29 @@
           "title": "Plug draw",
           "bind": "ms/acme-lagos/plug-01/main/electrical.active_power",
           "format": "power"
+        }
+      ]
+    },
+    {
+      "name": "Cameras",
+      "cards": [
+        {
+          "type": "camera",
+          "title": "Front gate",
+          "stream": "front_gate_sub",
+          "device": "front-gate"
+        },
+        {
+          "type": "camera",
+          "title": "Shop floor",
+          "stream": "shop_floor_sub",
+          "device": "shop-floor"
+        },
+        {
+          "type": "camera",
+          "title": "Rear yard",
+          "stream": "rear_yard_sub",
+          "device": "rear-yard"
         }
       ]
     }

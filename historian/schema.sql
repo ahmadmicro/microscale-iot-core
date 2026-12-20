@@ -25,6 +25,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS readings_dedupe
 CREATE INDEX IF NOT EXISTS readings_query
     ON readings (site, metric, device, channel, time DESC);
 
+-- Latest-value-per-point (the /{site}/latest endpoint, and every "current state" read a
+-- consumer makes). The column ORDER matters: it must match the query's
+-- DISTINCT ON (device, channel, metric) ... ORDER BY device, channel, metric, time DESC,
+-- which readings_query above does NOT (it leads with metric). Without this index the
+-- planner sorts the whole site: measured at 99.6 s on 15.2M rows, past nginx's 60 s proxy
+-- timeout, so the endpoint returned 504 rather than merely being slow. With it,
+-- TimescaleDB uses SkipScan and the same query runs in 104 ms.
+CREATE INDEX IF NOT EXISTS readings_latest
+    ON readings (site, device, channel, metric, time DESC);
+
 -- Latest $meta / $online per device.
 CREATE TABLE IF NOT EXISTS devices (
     site        text NOT NULL,

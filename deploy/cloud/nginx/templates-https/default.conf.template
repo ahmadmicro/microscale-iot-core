@@ -1,5 +1,14 @@
 # PRODUCTION mode — TLS everywhere. Activated by pointing the compose nginx volume at
 # this directory once the certificate exists (docs/cloud-hosting.md, step 4).
+# Camera sites: site -> its edge box's go2rtc over WireGuard (10.77.0.N:1984), one line per
+# site in video/sites/<site>.map, written by tools/onboard_site.py --video-index. A site with none
+# goes to 127.0.0.1:9, which refuses: the request still passes the token check FIRST, so the
+# answer (502) does not reveal which site ids exist.
+map $gsite $video_upstream {
+    default 127.0.0.1:9;
+    include /etc/nginx/video/sites/*.map;
+}
+
 server {
     listen 80;
     server_name ${DOMAIN};
@@ -33,6 +42,23 @@ server {
         auth_request /_authz;
         root /srv;
         try_files /sites/$gsite/$gfile =404;
+    }
+
+    # Live camera video: POST /video/<site>/webrtc?src=<stream>. This is WebRTC SIGNALLING
+    # only — one SDP offer in, one answer out — carried over WireGuard to the site's go2rtc.
+    # The media never passes through here: it goes browser <-> this host's per-site port
+    # (video/streams/, nginx stream{}) <-> the edge box. Same token as everything else.
+    location ~ ^/video/(?<gsite>[a-z0-9-]+)/webrtc$ {
+        limit_except POST { deny all; }
+        # `src` must be a bare stream name. go2rtc also accepts a source URL there, which
+        # would let a dashboard token point the edge box at anything on the camera LAN.
+        if ($arg_src !~ "^[A-Za-z0-9_-]+$") { return 400; }
+        set $authz_token $arg_token;
+        auth_request /_authz;
+        proxy_pass http://$video_upstream/api/webrtc?src=$arg_src;
+        proxy_set_header Authorization "";    # the client's token stops at this host
+        proxy_connect_timeout 5s;             # a site whose 4G link is down should fail fast
+        proxy_read_timeout 20s;
     }
 
     # the token check behind auth_request — the historian makes the same decision it makes

@@ -4,6 +4,7 @@ title: Plant Room — Live
 site: acme-lagos
 broker: ws://localhost:9001/mqtt
 api: http://localhost:8090          # historian read API (chart cards)
+video: http://localhost:1984/api    # go2rtc WebRTC signalling (camera cards) — see deploy/edge
 defaultRole: operator               # ?role=viewer in the URL for read-only views
 theme: { brand: "#0a7d55", mode: auto }
 
@@ -32,3 +33,11 @@ pages:
       - { type: metric, title: Power Factor, bind: ms/acme-lagos/main-meter/main/electrical.power_factor, format: number }
       - { type: metric, title: Energy (import), bind: ms/acme-lagos/main-meter/main/electrical.energy, format: energy }
       - { type: metric, title: Plug draw, bind: ms/acme-lagos/plug-01/main/electrical.active_power, format: power }
+
+  - name: Cameras
+    cards:
+      # stream = the go2rtc stream (the SUB stream: browsers cannot play 8 MP H.265);
+      # device = the frigate_bridge camera, for the online / motion / people overlay
+      - { type: camera, title: Front gate, stream: front_gate_sub, device: front-gate }
+      - { type: camera, title: Shop floor, stream: shop_floor_sub, device: shop-floor }
+      - { type: camera, title: Rear yard, stream: rear_yard_sub, device: rear-yard }

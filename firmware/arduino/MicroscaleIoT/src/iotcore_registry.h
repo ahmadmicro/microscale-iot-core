@@ -85,6 +85,8 @@ static const MetricInfo METRICS[] = {
   {"security.motion", "bool", false, IOT_BOOL, nullptr},
   {"security.vehicles", "1", false, IOT_NUMBER, nullptr},
   {"security.recording", "bool", false, IOT_BOOL, nullptr},
+  {"security.sound", "enum", false, IOT_STRING, "none|alarm|gunshot|glass_break|shouting|speech|animal"},
+  {"security.transcript", "text", false, IOT_STRING, nullptr},
   {"hub.children", "1", false, IOT_NUMBER, nullptr},
   {"hub.permit_join", "s", true, IOT_NUMBER, nullptr},
   {"device.relay", "enum", true, IOT_STRING, "off|on"},

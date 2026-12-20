@@ -4,6 +4,7 @@ aliases: [tapo.c310, tapo.c325wb, tapo.c510w]  # C510W: outdoor pan/tilt sibling
 class: Cat1                    # video sensor endpoint
 interface: rtsp+onvif
 metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+audio: { mic: true, speaker: true }
 gate:
   stock: >-
     PASS (documented) — same Tapo stack as tapo.c210: local Camera Account, then RTSP/ONVIF

@@ -4,6 +4,7 @@ aliases: [reolink.rlc-520a, reolink.rlc-810a, reolink.rlc-811a, reolink.duo-2-po
 class: Cat1                    # video sensor endpoint
 interface: rtsp+onvif
 metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+audio: { mic: true, speaker: false }     # 520A/810A/811A/Duo 2 the same
 gate:
   stock: PASS (documented) — fully local, as reolink.e1-zoom.
 benchmark: TBD (night-image usability at 15 m, detection recall, power draw on PoE)

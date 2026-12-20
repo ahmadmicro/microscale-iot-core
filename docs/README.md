@@ -8,6 +8,7 @@ Pick the guide for what you're doing. Each assumes a different level of expertis
 | **Commission a site** — set up the gateway box, connect plugs/sensors/meters, hand over a branded dashboard | [Installer guide](installer-guide.md) | Field tech: comfortable with a terminal, SSH, and wiring |
 | **Run the platform** — brokers, credentials, the data store, upgrades | [Operations guide](operations-guide.md) | Sysadmin: Docker, DNS/TLS, secrets |
 | **Host it as a service** — stand up the multi-tenant cloud, onboard clients | [Cloud hosting guide](cloud-hosting.md) | Sysadmin: a VPS, DNS, secrets |
+| **Add cameras** — choose and buy them, design and commission a camera site, view it remotely | [Cameras guide](cameras.md) | Field tech / whoever quotes and buys |
 | **Build on the platform** — write an adapter for a new device, or consume the data API | [Developer guide](developer-guide.md) | Software developer: Python, MQTT, HTTP |
 | **Build a device** — ESP32 firmware that speaks the contract natively (path C) | [ESP32 firmware guide](firmware-esp32.md) | Embedded developer: MicroPython/C, ESP32 |
 

@@ -1,0 +1,29 @@
+# CANDIDATE — gate passes on vendor documentation (RTSP + ONVIF + HTTP API); bench-eval pending.
+model: dahua.ipc-hfw2441s-s    # Dahua IPC-HFW2441S-S — outdoor bullet, 4 MP WizSense, PoE
+aliases: [dahua.ipc-hdw2441t-s, dahua.ipc-hfw2449s-s-il]   # turret; full-colour WizColor
+class: Cat1                    # video sensor endpoint
+interface: rtsp+onvif          # plus the Dahua HTTP (CGI) API for recordings and events
+metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+audio: { mic: false, speaker: false }   # audio variants exist; check the datasheet
+gate:
+  stock: >-
+    PASS (documented) — RTSP, ONVIF and the CGI HTTP API are local. The DMSS / P2P cloud is
+    on by default on many firmwares and should be turned OFF. Confirm with the class probe.
+benchmark: TBD (head to head with hikvision.ds-2cd2043g2-i — night image, detection, ONVIF events)
+adapter: adapters/frigate_bridge.py (config row); CGI API (mediaFileFind) for SD recordings
+procurement:
+  supplier: TBD — Lagos installer/distributor channel; widely stocked alongside Hikvision
+  landed_unit_cost: TBD
+  certification: TBD (SONCAP)
+notes: |
+  - Initialise on first boot (web UI or ConfigTool) and set the password; no default.
+  - Streams: rtsp://<user>:<pass>@<ip>:554/cam/realmonitor?channel=1&subtype=0 (main),
+    subtype=1 (sub). Quote the URL in YAML — the `&` and `?` matter.
+  - Turn OFF P2P (Network > Access Platform) and UPnP; same isolation rule as Hikvision.
+    Check ONVIF is enabled on that page too — firmware defaults vary by release.
+  - Turn off Smart Codec (Dahua's H.264+/H.265+) for the same reason as Hikvision.
+  - Security record: CVE-2021-33044 / 33045 (authentication bypass) were exploited in the
+    wild. Check firmware on arrival, as with Hikvision.
+  - NDAA Section 889 restricted, same as Hikvision — same per-client check.
+  - Imou is Dahua's consumer line (the Tapo-tier equivalent). RTSP on most but not all
+    SKUs: a candidate for the residential tier IF a specific model passes the probe.

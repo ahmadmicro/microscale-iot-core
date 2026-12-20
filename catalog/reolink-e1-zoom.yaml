@@ -4,6 +4,7 @@ aliases: [reolink.e1-pro, reolink.e1-outdoor]
 class: Cat1                    # video sensor endpoint
 interface: rtsp+onvif          # plus Reolink HTTP API for recordings / extras
 metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+audio: { mic: true, speaker: true }
 gate:
   stock: >-
     PASS (documented) — RTSP, ONVIF and the HTTP API are all local; no cloud account needed at

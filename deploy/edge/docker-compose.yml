@@ -84,9 +84,24 @@ services:
       - "8971:8971"             # authenticated UI + API (TLS); 5000 is unauthenticated, never expose
       - "8555:8555/tcp"         # WebRTC live view
       - "8555:8555/udp"
-      # 8554 (RTSP restream) and 1984 (go2rtc API) are unauthenticated: leave them unpublished
+      # 8554 (RTSP restream) and 1984 (go2rtc API) are unauthenticated: never published here.
+      # Remote signalling reaches go2rtc only through video-gateway, below.
     environment:
       TZ: Africa/Lagos
+
+  # The cloud's way in to go2rtc, for remote live view: WebRTC signalling ONLY, published
+  # ONLY on the WireGuard address, where the cloud host is the single peer and has already
+  # checked the viewer's token. Its own container so that a tunnel that is down at boot
+  # (the port cannot bind) stops remote viewing — never Frigate, never recording.
+  video-gateway:
+    image: nginx:1.27-alpine
+    profiles: [cameras]
+    restart: unless-stopped
+    depends_on: [frigate]
+    volumes:
+      - ./video-gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "${EDGE_VPN_IP:-127.0.0.1}:1984:1984"   # unset: loopback, i.e. on-site viewing only
 
   frigate-bridge:
     build: { context: ../.., dockerfile: deploy/edge/Dockerfile }

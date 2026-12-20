@@ -99,6 +99,11 @@ def test_security_metrics_leave_people_counting_to_occupancy():
     assert schema.canonical_unit("security.motion") == "bool"
     assert schema.kind("security.vehicles") == "gauge"
     assert not schema.is_writable("security.recording")
+    # sound is a category, not a raw model label: the contract must not move when the
+    # model's labelmap does
+    assert schema.enum_values("security.sound")[0] == "none"
+    assert "fire_alarm" not in schema.enum_values("security.sound")
+    assert schema.canonical_unit("security.transcript") == "text"
 
 
 def test_every_enum_metric_declares_its_values():

@@ -134,6 +134,13 @@ metrics:
   security.motion:           { unit: bool,  kind: state, category: security }
   security.vehicles:         { unit: "1",   kind: gauge, category: security }   # count in view
   security.recording:        { unit: bool,  kind: state, category: security }   # recorder armed
+  # The most urgent sound heard now, as a CATEGORY — Frigate's audio model has hundreds of
+  # labels; the bridge maps the ones a site listens for onto these. Most urgent first.
+  security.sound:            { unit: enum,  kind: state, category: security,
+                               enum: ["none", alarm, gunshot, glass_break, shouting, speech, animal] }
+  # What was said, as text (Frigate audio transcription). PERSONAL DATA: published only for
+  # cameras whose bridge row sets `transcription: true`, never retained on the broker.
+  security.transcript:       { unit: text,  kind: state, category: security }
 
   # ── Hub (v1.3) ─────────────────────────────────────────────────────────────
   # A radio hub (Zigbee, Thread, LoRa) is a device of its own; its children are devices too,

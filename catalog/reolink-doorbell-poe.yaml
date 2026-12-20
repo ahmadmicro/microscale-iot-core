@@ -4,6 +4,7 @@ aliases: [reolink.doorbell-wifi]
 class: Cat1                    # video sensor endpoint (+ button event)
 interface: rtsp+onvif
 metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+audio: { mic: true, speaker: true }
 gate:
   stock: >-
     PASS (documented) — RTSP/ONVIF locally like the rest of the Reolink range. Unusual for a

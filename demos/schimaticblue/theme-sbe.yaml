@@ -1,0 +1,7 @@
+# Per-client branding for the SchimaticBlue Energy demonstration.
+# Merged over the authoring spec by tools/build_dashboard.py --theme.
+# The title is what the client reads at the top of the page. It must not
+# present a fabricated facility as their live site.
+name: SchimaticBlue Energy (Demonstration)
+brand: "#1d4ed8"
+mode: auto

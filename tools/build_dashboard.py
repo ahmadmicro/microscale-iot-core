@@ -11,6 +11,7 @@ Author-time validation (against the FROZEN v1.0 registry — errors fail the bui
   - chart cards name a registry metric and an explicit device
   - pair cards ("Add a device", docs/radios.md §3) name only their `hub`; the build fills in
     the hub.permit_join reading and write topics and the $meta watch that lists what joined
+  - camera cards name a go2rtc stream, and the spec names the `video` endpoint serving it
 
 A theme file scopes branding per client: {name, brand, logo, mode} — merged into
 spec.theme (+ title), and stamped into the emitted manifest.webmanifest.
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -34,7 +36,20 @@ _spec = importlib.util.spec_from_file_location(
 schema = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(schema)
 
-CARD_TYPES = {"metric", "gauge", "source-split", "switch", "chart", "pair"}
+CARD_TYPES = {"metric", "gauge", "source-split", "switch", "chart", "pair", "camera"}
+
+# Keys app.js actually reads off a card, plus the page-level keys. An unrecognised key is
+# almost always a typo or, more insidiously, an unquoted comma in a YAML flow mapping:
+#   { title: Site load, last 24 h, metric: ... }
+# parses as title "Site load" plus a stray key "last 24 h", and without this check the
+# build happily emits a card with a truncated title.
+CARD_KEYS = {
+    "type", "title", "bind", "write", "writeRoles", "roles", "format", "unit",
+    "history", "alert", "min", "max", "warn", "channel",
+    "metric", "device", "bucket", "hours", "refresh", "stream",
+    "hub", "seconds", "watch",                     # pair card
+}
+PAGE_KEYS = {"name", "cards", "roles"}
 
 
 def check_topic(topic: str, site: str, *, cmd: bool = False) -> str | None:
@@ -72,11 +87,29 @@ def validate(spec: dict) -> list[str]:
     if not site:
         errors.append("spec is missing `site`")
     for page in spec.get("pages", []):
+        unknown_page = sorted(set(page) - PAGE_KEYS)
+        if unknown_page:
+            errors.append(f"page {page.get('name', '?')!r}: unknown key(s) "
+                          f"{', '.join(repr(k) for k in unknown_page)}")
         for card in page.get("cards", []):
             where = f"{page.get('name', '?')} / {card.get('title', '?')}"
+            unknown = sorted(set(card) - CARD_KEYS)
+            if unknown:
+                errors.append(
+                    f"{where}: unknown key(s) {', '.join(repr(k) for k in unknown)}"
+                    " — check for an unquoted comma in a YAML flow mapping")
             ctype = card.get("type")
             if ctype not in CARD_TYPES:
                 errors.append(f"{where}: unknown card type {ctype!r}")
+                continue
+            if ctype == "camera":
+                stream = card.get("stream")
+                if not isinstance(stream, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", stream):
+                    errors.append(f"{where}: camera cards need a go2rtc `stream` name, got {stream!r}")
+                if not spec.get("video"):
+                    errors.append(f"{where}: camera cards need the spec's `video` endpoint")
+                if card.get("bind") or card.get("write"):
+                    errors.append(f"{where}: camera cards take `device`, not bind/write")
                 continue
             if ctype == "chart":
                 metric = card.get("metric")

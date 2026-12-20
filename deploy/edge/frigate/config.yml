@@ -27,6 +27,32 @@ detectors:
   #   type: hailo8l
   #   device: PCIe
 
+# AUDIO (docs/cameras.md, Audio): recorded by default, with sound detection and on-site
+# transcription. Signage that mentions AUDIO and the client's written acceptance are a
+# go-live checklist item, not optional. To keep one camera silent, override on that camera:
+#   ffmpeg: { output_args: { record: preset-record-generic } }
+# Reolink/Hikvision/Dahua already send AAC: on those cameras, preset-record-generic-audio-copy
+# saves a transcode. Tapo sends PCMA and needs the -audio-aac default.
+ffmpeg:
+  output_args:
+    record: preset-record-generic-audio-aac
+
+# Sound detection on every camera; a camera WITHOUT a mic must say `audio: { enabled: false }`
+# (it has no stream to listen to). frigate_bridge folds detections into security.sound.
+audio:
+  enabled: true
+  listen: [fire_alarm, smoke_detector, car_alarm, shatter, gunshot, yell, speech, bark]
+
+# Transcription runs on this box (sherpa-onnx `small`, CPU). It is produced when someone
+# views a camera live in Frigate, or presses Transcribe on a recorded speech event; text is
+# searchable in Frigate. It stays on site unless the camera's frigate_bridge row sets
+# `transcription: true`. The model is downloaded once on first use — the box needs internet
+# that first time. `large` (whisper) translates and handles more languages but wants a GPU.
+audio_transcription:
+  enabled: true
+  model_size: small
+  language: en
+
 # Recording: continuous footage kept briefly, anything with an alert or detection kept longer.
 # Size the disk for it: a 4 MP camera at 4 Mbit/s is ~43 GB/day of continuous recording.
 record:
@@ -56,22 +82,33 @@ objects:
 # each camera is opened ONCE however many consumers (record, detect, dashboard WebRTC) there are.
 # Stream paths per model are in catalog/<model>.yaml.
 go2rtc:
+  # Remote viewing: browsers send media to the cloud relay (<domain>:20000+N), which
+  # forwards it over WireGuard to :8555 here — the box is behind carrier NAT and cannot be
+  # reached directly. tools/onboard_site.py --video-index prints the value for .env.
+  webrtc:
+    candidates:
+      - ${FRIGATE_WEBRTC_CANDIDATE}
   streams:
     front_gate:                  # Reolink RLC-510A
       - rtsp://admin:${FRIGATE_REOLINK_PASSWORD}@192.168.20.11:554/h264Preview_01_main
     front_gate_sub:
       - rtsp://admin:${FRIGATE_REOLINK_PASSWORD}@192.168.20.11:554/h264Preview_01_sub
+      - "ffmpeg:front_gate_sub#audio=opus"   # WebRTC plays Opus/PCMA, not the AAC cameras send
     shop_floor:                  # Tapo C210 — camera account set in the Tapo app
       - rtsp://${FRIGATE_TAPO_USER}:${FRIGATE_TAPO_PASSWORD}@192.168.20.21:554/stream1
     shop_floor_sub:
       - rtsp://${FRIGATE_TAPO_USER}:${FRIGATE_TAPO_PASSWORD}@192.168.20.21:554/stream2
+      - "ffmpeg:shop_floor_sub#audio=opus"   # WebRTC plays Opus/PCMA, not the AAC cameras send
     rear_yard:                   # Reolink RLC-823A — 8 MP main stream is H.265
       - rtsp://admin:${FRIGATE_REOLINK_PASSWORD}@192.168.20.13:554/Preview_01_main
     rear_yard_sub:
       - rtsp://admin:${FRIGATE_REOLINK_PASSWORD}@192.168.20.13:554/Preview_01_sub
+      - "ffmpeg:rear_yard_sub#audio=opus"   # WebRTC plays Opus/PCMA, not the AAC cameras send
 
 cameras:
   front_gate:
+    audio:
+      enabled: true              # has a mic (catalog entry `audio:`)
     ffmpeg:
       inputs:
         - path: rtsp://127.0.0.1:8554/front_gate
@@ -79,7 +116,7 @@ cameras:
           roles: [record]
         - path: rtsp://127.0.0.1:8554/front_gate_sub
           input_args: preset-rtsp-restream
-          roles: [detect]
+          roles: [detect, audio]
     detect:
       width: 640                 # = the SUB stream's resolution; detecting on main wastes CPU
       height: 360
@@ -94,6 +131,8 @@ cameras:
         objects: [person]
 
   shop_floor:
+    audio:
+      enabled: true              # has a mic (catalog entry `audio:`)
     ffmpeg:
       inputs:
         - path: rtsp://127.0.0.1:8554/shop_floor
@@ -101,7 +140,7 @@ cameras:
           roles: [record]
         - path: rtsp://127.0.0.1:8554/shop_floor_sub
           input_args: preset-rtsp-restream
-          roles: [detect]
+          roles: [detect, audio]
     detect:
       width: 640
       height: 360
@@ -115,6 +154,8 @@ cameras:
       password: "{FRIGATE_TAPO_PASSWORD}"
 
   rear_yard:
+    audio:
+      enabled: true              # has a mic (catalog entry `audio:`)
     ffmpeg:
       inputs:
         - path: rtsp://127.0.0.1:8554/rear_yard
@@ -122,7 +163,7 @@ cameras:
           roles: [record]
         - path: rtsp://127.0.0.1:8554/rear_yard_sub
           input_args: preset-rtsp-restream
-          roles: [detect]
+          roles: [detect, audio]
     detect:
       width: 640
       height: 360

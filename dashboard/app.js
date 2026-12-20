@@ -1,6 +1,7 @@
 /* iot-core dashboard runtime.
  * Loads a declarative spec, connects to MQTT-over-WebSocket, binds widgets to canonical topics.
- * History charts pull from the historian read API (spec.api). Threshold alerts raise
+ * History charts pull from the historian read API (spec.api); camera cards stream WebRTC from
+ * go2rtc (spec.video). Threshold alerts raise
  * notifications while the PWA is open. Role-based views: ?role=viewer hides operator
  * pages/cards and disables writes (UI scoping only — real enforcement is the broker ACL).
  */
@@ -256,8 +257,154 @@
              dispose: function () { clearInterval(timer); } };
   }
 
+  // ---- camera (live WebRTC from go2rtc; the overlay from canonical topics) ----
+  // Video never touches MQTT or the historian. The card trades an SDP offer for an answer
+  // with go2rtc at spec.video (POST <video>/webrtc?src=<stream>, the WHEP-style call go2rtc
+  // serves directly and Frigate proxies under /api/go2rtc) and the media flows peer to peer.
+  // MQTT supplies only what Frigate concluded: online, motion, people in view.
+  var SOUND_LABEL = { alarm: "alarm sounding", gunshot: "gunshot", glass_break: "glass breaking",
+                      shouting: "shouting", speech: "voices", animal: "animal" };
+  var SOUND_URGENT = { alarm: true, gunshot: true, glass_break: true };
+
+  function makeCamera(def) {
+    var el = card(def.title); el.classList.add("camera");
+    var frame = add(el, "div", "cam-frame");
+    var video = add(frame, "video");
+    video.muted = true; video.autoplay = true; video.playsInline = true;
+    video.setAttribute("playsinline", "");      // iOS: inline, not fullscreen
+    var state = add(frame, "div", "cam-state", "connecting…");
+    // Browsers only autoplay muted video, so sound is one deliberate tap away — and the
+    // button exists only once the stream has actually delivered an audio track.
+    var mute = add(frame, "button", "cam-mute", "🔇");
+    mute.hidden = true; mute.title = "Unmute";
+    var wantSound = false;
+    mute.addEventListener("click", function () {
+      wantSound = !wantSound; video.muted = !wantSound;
+      mute.textContent = wantSound ? "🔊" : "🔇";
+      mute.title = wantSound ? "Mute" : "Unmute";
+    });
+    var chips = add(el, "div", "cam-chips");
+    var online = add(chips, "span", "chip", "");
+    var motion = add(chips, "span", "chip motion", "motion");
+    var people = add(chips, "span", "chip", "");
+    var sound = add(chips, "span", "chip", "");
+    online.hidden = motion.hidden = people.hidden = sound.hidden = true;
+    // transcripts arrive only for cameras the site forwards them from, and are never
+    // retained — so this shows what is being said now, and fades
+    var caption = add(el, "div", "cam-caption", "");
+    var captionTimer = null;
+    caption.hidden = true;
+
+    var pc = null, retry = null, delay = 2000, disposed = false;
+
+    function status(text) { state.textContent = text; state.hidden = !text; }
+    function teardown() {
+      if (pc) { pc.close(); pc = null; }
+      video.srcObject = null;
+      mute.hidden = true;
+    }
+    function schedule() {
+      if (disposed || retry || document.hidden) return;
+      retry = setTimeout(function () { retry = null; start(); }, delay);
+      delay = Math.min(delay * 2, 60000);       // a dead camera must not hammer a 4G link
+    }
+    // go2rtc takes the whole offer in one POST (no trickle), so wait for ICE gathering —
+    // bounded, because a browser with no usable interface can sit in "gathering" for ages
+    function gathered(conn) {
+      return new Promise(function (resolve) {
+        if (conn.iceGatheringState === "complete") return resolve();
+        var t = setTimeout(resolve, 2000);
+        conn.addEventListener("icegatheringstatechange", function () {
+          if (conn.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+        });
+      });
+    }
+    function start() {
+      teardown();
+      if (disposed || document.hidden) return;
+      if (!spec.video) { status("no video endpoint configured"); return; }
+      status("connecting…");
+      var mine = pc = new RTCPeerConnection({ iceServers: spec.iceServers || [] });
+      var media = new MediaStream();
+      video.srcObject = media;
+      mine.addTransceiver("video", { direction: "recvonly" });
+      mine.addTransceiver("audio", { direction: "recvonly" });
+      mine.ontrack = function (e) {
+        media.addTrack(e.track);
+        if (e.track.kind === "audio") { mute.hidden = false; video.muted = !wantSound; }
+      };
+      mine.onconnectionstatechange = function () {
+        if (pc !== mine) return;
+        if (mine.connectionState === "connected") { status(""); delay = 2000; }
+        if (mine.connectionState === "failed") { status("stream lost — retrying"); teardown(); schedule(); }
+      };
+      var headers = apiHeaders(); headers["Content-Type"] = "application/sdp";
+      mine.createOffer()
+        .then(function (offer) { return mine.setLocalDescription(offer); })
+        .then(function () { return gathered(mine); })
+        .then(function () {
+          return fetch(spec.video + "/webrtc?src=" + encodeURIComponent(def.stream),
+                       { method: "POST", headers: headers, body: mine.localDescription.sdp });
+        })
+        .then(function (r) {
+          if (r.status === 401 || r.status === 403) throw new Error("no access to video");
+          if (!r.ok) throw new Error("video unavailable (" + r.status + ")");
+          return r.text();
+        })
+        .then(function (answer) {
+          if (pc === mine) return mine.setRemoteDescription({ type: "answer", sdp: answer });
+        })
+        .catch(function (e) {
+          if (pc !== mine) return;
+          status((e && e.message) || "video unavailable"); teardown(); schedule();
+        });
+    }
+    // A hidden tab streams to nobody: drop the connection and pick it up again on return.
+    // On a metered uplink this is most of the bandwidth a wall-mounted dashboard would use.
+    function onVisibility() {
+      if (document.hidden) { clearTimeout(retry); retry = null; teardown(); status("paused"); }
+      else { delay = 2000; start(); }
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    start();
+
+    var base = def.device ? "ms/" + spec.site + "/" + def.device : null;
+    return {
+      def: def, el: el,
+      topics: base ? [base + "/$online", base + "/main/security.motion",
+                      base + "/main/environment.occupancy", base + "/main/security.sound",
+                      base + "/main/security.transcript"] : [],
+      update: function (env, topic) {
+        if (/\/\$online$/.test(topic)) {
+          online.hidden = false;
+          online.textContent = env === true ? "online" : "camera offline";
+          online.className = "chip " + (env === true ? "ok" : "bad");
+        } else if (/security\.motion$/.test(topic)) {
+          motion.hidden = env.v !== true;
+        } else if (/security\.transcript$/.test(topic)) {
+          caption.textContent = "“" + env.v + "”"; caption.hidden = false;
+          clearTimeout(captionTimer);
+          captionTimer = setTimeout(function () { caption.hidden = true; }, 20000);
+        } else if (/security\.sound$/.test(topic)) {
+          sound.hidden = !env.v || env.v === "none";
+          sound.textContent = SOUND_LABEL[env.v] || env.v;
+          sound.className = "chip " + (SOUND_URGENT[env.v] ? "bad" : "");
+        } else if (/environment\.occupancy$/.test(topic)) {
+          people.hidden = !(env.v > 0);
+          people.textContent = env.v === 1 ? "1 person" : env.v + " people";
+        }
+      },
+      dispose: function () {
+        disposed = true; clearTimeout(retry); clearTimeout(captionTimer);
+        document.removeEventListener("visibilitychange", onVisibility);
+        teardown();
+      }
+    };
+  }
+
   var FACTORY = { metric: makeMetric, gauge: makeGauge, "source-split": makeSourceSplit,
-                  switch: makeSwitch, chart: makeChart, pair: makePair };
+                  switch: makeSwitch, chart: makeChart, pair: makePair,
+                  camera: makeCamera };
 
   // MQTT topic filter match, for card.watch ('+' one level, '#' the rest)
   function matches(pattern, topic) {
@@ -297,7 +444,10 @@
     spec.pages[idx].cards.filter(visibleTo).forEach(function (def) {
       var f = FACTORY[def.type]; if (!f) return;
       var c = f(def); grid.appendChild(c.el); cards.push(c);
-      if (def.bind) (byTopic[def.bind] = byTopic[def.bind] || []).push(c);
+      // most cards follow one topic; a camera follows several (online, motion, people)
+      (c.topics || (def.bind ? [def.bind] : [])).forEach(function (t) {
+        (byTopic[t] = byTopic[t] || []).push(c);
+      });
       if (def.watch && c.meta) watchers.push({ pattern: def.watch, card: c });
     });
     if (client && client.connected) subscribeAll();
@@ -370,10 +520,19 @@
 
   // the spec is access-controlled, so the token must be known before we ask for it
   loadToken();
-  var manifestLink = document.querySelector('link[rel="manifest"]');
-  if (token && manifestLink) {
-    manifestLink.href = "manifest.webmanifest?token=" + encodeURIComponent(token);
-  }
+  // The manifest is access-controlled like the spec, and a browser fetches it with NO
+  // credentials and no query string. A static <link rel="manifest"> in the head is therefore
+  // requested — and refused — before this script ever runs, which breaks installing the PWA
+  // on a gated deployment. Creating the link here, after the token is known, means the one
+  // fetch that happens carries it.
+  (function () {
+    var link = document.createElement("link");
+    link.rel = "manifest";
+    link.href = token
+      ? "manifest.webmanifest?token=" + encodeURIComponent(token)
+      : "manifest.webmanifest";
+    document.head.appendChild(link);
+  })();
 
   fetch("dashboard.json", { headers: apiHeaders() }).then(function (r) {
     if (r.status === 401 || r.status === 403) { needAccess(); throw new Error("unauthorized"); }
@@ -406,8 +565,9 @@
     client.on("reconnect", function () { conn("off", "reconnecting…"); });
     client.on("close", function () { conn("off", "offline"); });
     client.on("message", function (topic, payload) {
+      // $online is a bare "true"/"false", which parses to a boolean rather than an envelope
       var env; try { env = JSON.parse(payload.toString()); } catch (e) { return; }
-      (byTopic[topic] || []).forEach(function (c) { c.update(env); });
+      (byTopic[topic] || []).forEach(function (c) { c.update(env, topic); });
       watchers.forEach(function (w) { if (matches(w.pattern, topic)) w.card.meta(env); });
     });
   }).catch(function (e) {

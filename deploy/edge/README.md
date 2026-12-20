@@ -55,10 +55,36 @@ ONVIF, no vendor cloud) belong here.
    `mosquitto_sub -h <broker> -t 'ms/<site>/+/+/security.motion' -v` — canonical.
 
 What reaches the canonical contract: `environment.occupancy` (people in view, per camera and
-per zone channel), `security.vehicles`, `security.motion`, `security.recording`, and
-`$online` per camera. Video does not — live view and footage stay on Frigate, reached over
+per zone channel), `security.vehicles`, `security.motion`, `security.recording`,
+`security.sound` (cameras with `audio: true` in the bridge config), `security.transcript`
+(cameras with `transcription: true`), and `$online` per camera.
+
+Audio is **on by default**: recordings keep sound, sound detection runs on every camera with
+a mic, and transcription runs on this box. Transcripts are forwarded upstream only for
+cameras with `transcription: true` in `config/frigate_bridge.yaml`. Before go-live: signage
+that mentions audio and the client's written acceptance — see
+[the cameras guide, Audio](../../docs/cameras.md#6-audio). A camera without a mic needs
+`audio: { enabled: false }` in `frigate/config.yml`. Video does not — live view and footage stay on Frigate, reached over
 WebRTC (8555) and the authenticated API (8971). Keep the edge broker off the uplink: Frigate
 publishes JPEG snapshots on `frigate/#`.
+
+### Remote live view (dashboard camera tiles)
+
+Remote viewers reach the cameras through the cloud host over WireGuard — the box is behind
+carrier NAT, so nothing can connect to it directly. Onboarding the site with `--video-index`
+([cloud hosting, 5b](../../docs/cloud-hosting.md#5b-camera-sites--remote-live-view)) prints
+everything this end needs:
+
+1. `sudo apt install wireguard`, save the printed config as `/etc/wireguard/wg0.conf` (it
+   holds this box's private key — `chmod 600`), `sudo systemctl enable --now wg-quick@wg0`.
+   `ping 10.77.0.1` should answer.
+2. Put the printed `EDGE_VPN_IP` and `FRIGATE_WEBRTC_CANDIDATE` in `.env`, then
+   `docker compose --profile cameras up -d`.
+
+`video-gateway` is the only thing listening on the tunnel, and it forwards exactly one go2rtc
+call (`POST /api/webrtc` with a bare stream name). If the tunnel is down at boot only that
+container waits for it — Frigate and recording do not depend on the VPN. With `EDGE_VPN_IP`
+unset the gateway binds to loopback: cameras work on site, with no remote viewing.
 
 Outage behaviour: Frigate and the PoE switch belong on the essential bus with the gateway —
 recording through a power cut is the point. If Frigate stops, every camera goes `$online:

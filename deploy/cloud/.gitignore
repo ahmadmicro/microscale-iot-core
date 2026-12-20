@@ -21,3 +21,7 @@ certbot/
 sites/
 
 *.log
+
+# per-client camera routes (site names + VPN addresses) — onboard_site.py --video-index
+video/sites/*.map
+video/streams/*.conf

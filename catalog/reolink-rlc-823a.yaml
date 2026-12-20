@@ -3,6 +3,7 @@ model: reolink.rlc-823a        # Reolink RLC-823A — outdoor PTZ, 8 MP, 5x opti
 class: Cat1                    # video sensor endpoint
 interface: rtsp+onvif
 metrics: [environment.occupancy, security.vehicles, security.motion, security.recording]
+audio: { mic: true, speaker: true }      # plus siren
 gate:
   stock: PASS (documented) — fully local, PTZ exposed through ONVIF.
 benchmark: TBD (PTZ command latency, preset repeatability, detection recall while patrolling)

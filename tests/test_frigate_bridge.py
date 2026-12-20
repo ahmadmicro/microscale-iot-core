@@ -27,7 +27,9 @@ cameras:
     name: gate
     model: reolink.rlc-510a
     zones: {{ driveway: driveway }}
+    audio: true
   shop-cam: {{ name: shop, model: tapo.c210 }}
+  desk-cam: {{ name: desk, model: tapo.c210, audio: true, transcription: true }}
 """)
     bridge = FrigateBridge(cfg)
     threading.Thread(target=bridge.run, daemon=True).start()
@@ -121,3 +123,59 @@ def test_descriptor_lists_zone_channels(rig):
     assert "security.motion" in channels["main"]["points"]
     assert channels["driveway"]["label"] == "driveway"
     assert "environment.occupancy" in channels["driveway"]["points"]
+
+
+def test_sound_reports_the_most_urgent_category(rig):
+    obs, fake, base = rig
+    sound = lambda: (env(obs, "gate-cam", "security.sound") or {}).get("v")
+    fake.publish(f"{base}/gate/audio/speech", "ON", qos=1)
+    assert wait_for(lambda: sound() == "speech")
+    fake.publish(f"{base}/gate/audio/fire_alarm", "ON", qos=1)
+    assert wait_for(lambda: sound() == "alarm")              # alarm outranks speech
+    fake.publish(f"{base}/gate/audio/fire_alarm", "OFF", qos=1)
+    assert wait_for(lambda: sound() == "speech")             # back to what is still heard
+    fake.publish(f"{base}/gate/audio/speech", "OFF", qos=1)
+    assert wait_for(lambda: sound() == "none")
+
+
+def test_transcripts_stay_on_site_by_default(rig):
+    """audio/transcription carries people's words: without `transcription: true` they are not
+    a reading — and the level meters are never in the contract."""
+    obs, fake, base = rig
+    fake.publish(f"{base}/gate/audio/transcription", "the safe code is 4417", qos=1)
+    fake.publish(f"{base}/gate/audio/dBFS", "-31.5", qos=1)
+    fake.publish(f"{base}/gate/audio/bark", "ON", qos=1)        # sentinel
+    assert wait_for(lambda: env(obs, "gate-cam", "security.sound"))
+    assert not any("4417" in v for v in obs.seen.values())
+    assert env(obs, "gate-cam", "security.sound")["v"] == "animal"
+
+
+def test_camera_without_audio_ignores_sound(rig):
+    obs, fake, base = rig
+    fake.publish(f"{base}/shop/audio/yell", "ON", qos=1)
+    fake.publish(f"{base}/shop/motion", "ON", qos=1)            # sentinel
+    assert wait_for(lambda: env(obs, "shop-cam", "security.motion"))
+    assert env(obs, "shop-cam", "security.sound") is None
+    meta = json.loads(obs.seen[f"ms/{SITE}/shop-cam/$meta"])
+    assert "security.sound" not in meta["channels"][0]["points"]
+
+
+def test_transcription_forwards_only_where_enabled_and_is_not_retained(rig, broker):
+    obs, fake, base = rig
+    fake.publish(f"{base}/desk/audio/transcription", "deliveries come to the back gate", qos=1)
+    assert wait_for(lambda: env(obs, "desk-cam", "security.transcript"))
+    got = env(obs, "desk-cam", "security.transcript")
+    assert got["v"] == "deliveries come to the back gate" and got["u"] == "text"
+    meta = json.loads(obs.seen[f"ms/{SITE}/desk-cam/$meta"])
+    assert "security.transcript" in meta["channels"][0]["points"]
+
+    # a subscriber arriving later must NOT be handed the last thing someone said
+    late = []
+    sub = mqtt.Client(client_id=f"late-{uuid.uuid4().hex[:6]}")
+    sub.on_message = lambda c, u, m: late.append(m.topic)
+    sub.connect("localhost", 1883)
+    sub.subscribe(f"ms/{SITE}/desk-cam/main/security.transcript", qos=1)
+    sub.loop_start()
+    time.sleep(1.0)
+    sub.loop_stop(); sub.disconnect()
+    assert late == []
