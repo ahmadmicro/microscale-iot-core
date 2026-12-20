@@ -148,14 +148,16 @@
   // and 0 to close it, and watches every device descriptor in the site to show which devices
   // reach the site through this hub and which joined while it was open.
   function makePair(def) {
-    var el = card(def.title || "Add a device");
+    var el = card(def.title || "Add a device"); el.classList.add("wide");
     var status = add(el, "div", "sub", "Pairs a new device with this hub.");
     var row = add(el, "div", "switch");
     var count = add(row, "span", "sub", "");
     var btn = add(row, "button", "pair-btn", "Add a device");
-    var joinedEl = add(el, "div", "sub joined", "");
+    var listEl = add(el, "ul", "hub-devices");
     var left = 0, at = 0, openedAt = 0, before = null;
-    var onHub = {}, joined = [];
+    var onHub = {}, isNew = {}, editing = null;
+    // ms/<site>/<hub>/main/hub.permit_join/cmd -> ms/<site>
+    var sitePrefix = (def.write || "").split("/").slice(0, 2).join("/");
     if (!canWrite(def)) { btn.disabled = true; btn.classList.add("readonly"); }
 
     function remaining() { return Math.max(0, left - Math.floor((Date.now() - at) / 1000)); }
@@ -174,7 +176,50 @@
         btn.textContent = "Add a device";
         el.classList.remove("pairing");
       }
-      joinedEl.textContent = joined.length ? "Joined: " + joined.join(", ") : "";
+      paintList();
+    }
+    // the hub's devices, newest pairing first; each can be given the name people call it
+    function paintList() {
+      if (editing) return;                       // don't wipe a name being typed
+      listEl.innerHTML = "";
+      Object.keys(onHub).sort(function (a, b) {
+        return (isNew[b] ? 1 : 0) - (isNew[a] ? 1 : 0) || a.localeCompare(b);
+      }).forEach(function (id) {
+        var desc = onHub[id];
+        var li = add(listEl, "li", isNew[id] ? "new" : "");
+        var saving = desc.pendingName && desc.pendingName !== desc.name;
+        add(li, "span", "dev-name", saving ? desc.pendingName : (desc.name || id));
+        if (saving) add(li, "span", "sub", "saving…");
+        add(li, "span", "sub", (desc.name ? id + " · " : "") + (desc.model || "") + (isNew[id] ? " · just joined" : ""));
+        if (canWrite(def) && client) {
+          var b = add(li, "button", "name-btn", desc.name ? "Rename" : "Name it");
+          b.addEventListener("click", function () { edit(li, id, desc.name || ""); });
+        }
+      });
+    }
+    function edit(li, id, current) {
+      editing = id;
+      li.innerHTML = "";
+      var input = add(li, "input", "name-input");
+      input.value = current; input.maxLength = 40;
+      input.placeholder = "e.g. Greenhouse fan";
+      var save = add(li, "button", "name-btn", "Save");
+      var cancel = add(li, "button", "name-btn ghost", "Cancel");
+      function done() { editing = null; paintList(); }
+      function send() {
+        var name = input.value.replace(/\s+/g, " ").trim();
+        if (!name || name === current) return done();
+        client.publish(sitePrefix + "/" + id + "/main/device.name/cmd", JSON.stringify(name), { qos: 1 });
+        editing = null;
+        onHub[id] = Object.assign({}, onHub[id], { pendingName: name });
+        paintList();
+      }
+      save.addEventListener("click", send);
+      cancel.addEventListener("click", done);
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") send(); else if (e.key === "Escape") done();
+      });
+      input.focus();
     }
     btn.addEventListener("click", function () {
       if (!client || !canWrite(def)) return;
@@ -194,11 +239,9 @@
       },
       meta: function (desc) {
         if (!desc || desc.via !== def.hub || !desc.device_id) return;
-        var isNew = !onHub[desc.device_id];
+        var first = !onHub[desc.device_id];
         onHub[desc.device_id] = desc;
-        if (isNew && before && openedAt && !before[desc.device_id]) {
-          joined.push(desc.device_id + (desc.model ? " (" + desc.model + ")" : ""));
-        }
+        if (first && before && openedAt && !before[desc.device_id]) isNew[desc.device_id] = true;
         paint();
       },
       dispose: function () { clearInterval(timer); } };

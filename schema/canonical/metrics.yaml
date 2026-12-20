@@ -151,6 +151,7 @@ metrics:
 
   # ── Device / control (the home-energy actuation case) ──────────────────────
   device.relay:              { unit: enum,  kind: state, category: device, enum: ["off", "on"], writable: true }
+  device.name:               { unit: text,  kind: state, category: device, writable: true }   # v1.3: "Name it" (behind a hub)
   device.online:             { unit: bool,  kind: state, category: device }
   device.rssi:               { unit: "dB[mW]", kind: gauge, category: device }
   device.battery:            { unit: "%",   kind: gauge, category: device, range: [0, 100] }

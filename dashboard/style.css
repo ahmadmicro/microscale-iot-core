@@ -71,7 +71,14 @@ main#grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 .pair-btn.pending { opacity: .6; }
 .pair-btn:disabled { opacity: .4; cursor: default; }
 .card.pairing { outline: 2px solid var(--brand); }
-.card .joined { margin-top: 6px; }
+.hub-devices { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.hub-devices li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.hub-devices li.new .dev-name::after { content: " new"; color: var(--brand); font-size: .8em; }
+.hub-devices .dev-name { font-weight: 600; font-size: 1rem; }
+.hub-devices .name-btn { margin-left: auto; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--brand);
+  background: transparent; color: var(--brand); cursor: pointer; }
+.hub-devices .name-btn.ghost { margin-left: 0; border-color: transparent; }
+.hub-devices .name-input { flex: 1; min-width: 10em; padding: 4px 6px; }
 .card.camera { grid-column: span 2; padding: 10px; }
 .cam-frame { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden; }
 .cam-frame video { width: 100%; height: 100%; object-fit: contain; display: block; }

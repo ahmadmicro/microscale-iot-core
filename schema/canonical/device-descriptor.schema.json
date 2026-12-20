@@ -44,6 +44,7 @@
       "type": "string",
       "description": "v1.1, optional. Which bus in the site model this device sits on, e.g. \"essential\"."
     },
+    "name": { "type": "string", "description": "v1.3, optional. What people call the device (\"Greenhouse fan\"), set when it is paired; phones, speakers and Microscale HEM use it." },
     "via": {
       "type": "string",
       "description": "v1.3, optional. The hub this device reaches the site through (that hub's device_id): a Zigbee sensor, a Thread plug, a LoRa gauge behind a hub. Absent on a device that holds its own key."

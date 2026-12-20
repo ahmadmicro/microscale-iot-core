@@ -90,6 +90,7 @@ static const MetricInfo METRICS[] = {
   {"hub.children", "1", false, IOT_NUMBER, nullptr},
   {"hub.permit_join", "s", true, IOT_NUMBER, nullptr},
   {"device.relay", "enum", true, IOT_STRING, "off|on"},
+  {"device.name", "text", true, IOT_STRING, nullptr},
   {"device.online", "bool", false, IOT_BOOL, nullptr},
   {"device.rssi", "dB[mW]", false, IOT_NUMBER, nullptr},
   {"device.battery", "%", false, IOT_NUMBER, nullptr},

@@ -76,6 +76,7 @@ METRICS = {
     "hub.children": ("1", False),
     "hub.permit_join": ("s", True),
     "device.relay": ("enum", True),
+    "device.name": ("text", True),
     "device.online": ("bool", False),
     "device.rssi": ("dB[mW]", False),
     "device.battery": ("%", False),

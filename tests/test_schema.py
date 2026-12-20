@@ -88,8 +88,9 @@ def test_v1_1_is_purely_additive():
     assert {schema.category(m) for m in added} <= {
         "battery", "pv", "inverter", "grid", "genset",
         "security",                                    # v1.2
-        "hub",                                         # v1.3
+        "hub", "device",                               # v1.3
     }
+    assert {m for m in added if schema.category(m) == "device"} == {"device.name"}   # v1.3: "Name it"
 
 
 def test_security_metrics_leave_people_counting_to_occupancy():
@@ -134,6 +135,7 @@ def test_writable_metrics_are_the_control_plane():
         "inverter.grid_charge", "inverter.output_priority", "inverter.charge_priority",
         "grid.import_limit", "genset.command",
         "hub.permit_join",                              # v1.3: "Add a device"
+        "device.name",                                  # v1.3: "Name it"
     }
 
 

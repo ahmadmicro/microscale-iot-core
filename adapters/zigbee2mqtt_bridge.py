@@ -104,6 +104,15 @@ class Device:
         self.ieee: str | None = cfg.get("ieee")
 
 
+IEEE_NAME = re.compile(r"^0x[0-9a-fA-F]{16}$")      # Z2M's default friendly name
+NAME_OK = re.compile(r"^[\w][\w .,'()&-]{0,39}$")     # what people call a device; no / + #
+
+
+def spoken_name(friendly: str | None) -> str | None:
+    """The name people gave a device, or None while it still has Z2M's default (its IEEE)."""
+    return friendly if friendly and not IEEE_NAME.match(friendly) else None
+
+
 def child_id(ieee: str) -> str:
     """The provisioning API's default id for a Zigbee child (historian/provision.child_id)."""
     return "zb-" + re.sub(r"[^0-9a-f]", "", ieee.lower().removeprefix("0x"))[-6:]
@@ -274,6 +283,7 @@ class Zigbee2MqttBridge:
             "adapter": "zigbee2mqtt_bridge@0.1",
             "source": d.source,
             "online": True,
+            "name": spoken_name(d.name) if d.via else None,
             "via": d.via,
             "radio": "zigbee" if d.via else None,
             "address": d.ieee if d.via else None,
@@ -363,7 +373,7 @@ class Zigbee2MqttBridge:
 
     def _subscribe_source(self, client) -> None:  # noqa: ANN001
         if self.hub:
-            for t in ("bridge/devices", "bridge/info"):
+            for t in ("bridge/devices", "bridge/info", "bridge/response/device/rename"):
                 client.subscribe(f"{self.z2m_base}/{t}", qos=1)
         with self._lock:
             devices = list(self.devices)
@@ -393,6 +403,8 @@ class Zigbee2MqttBridge:
                 client.subscribe(f"{self._base(d)}/main/{metric}/cmd", qos=1)
             for ch in d.relay_channels:
                 client.subscribe(f"{self._base(d)}/{ch}/device.relay/cmd", qos=1)
+            if d.via:
+                client.subscribe(f"{self._base(d)}/main/device.name/cmd", qos=1)
         if self._src is client:          # single-broker mode: this client reads Z2M too
             self._subscribe_source(client)
 
@@ -412,6 +424,9 @@ class Zigbee2MqttBridge:
             return
         if self.hub and rel == "bridge/info":
             self._handle_info(payload)
+            return
+        if self.hub and rel == "bridge/response/device/rename":
+            self._handle_rename_reply(payload)
             return
         with self._lock:
             by_name = self._by_name
@@ -484,6 +499,9 @@ class Zigbee2MqttBridge:
             d = self._by_id.get(device_id)
         if d is None:
             return
+        if metric == "device.name" and channel == "main" and d.via:
+            self._rename(d, payload)
+            return
         try:
             value = json.loads(payload)
         except json.JSONDecodeError:
@@ -543,7 +561,7 @@ class Zigbee2MqttBridge:
         did, row = self._override_for(entry)
         try:
             self.hub.register("zigbee", entry["ieee_address"], child=did, model=row.get("model") or _model_of(entry),
-                              name=entry.get("friendly_name"))
+                              name=spoken_name(entry.get("friendly_name")))
         except Exception as e:  # noqa: BLE001 — the API down: try again on the next list
             print(f"hub: could not register {entry.get('friendly_name')}: {e}")
 
@@ -551,6 +569,7 @@ class Zigbee2MqttBridge:
         """Every device Z2M lists and the hub's token covers becomes a Device (once); a renamed
         device follows its new friendly name."""
         added: list[Device] = []
+        renamed: list[tuple[Device, str]] = []
         with self._lock:
             have = {d.ieee: d for d in self.devices}
             for ieee, e in self._z2m.items():
@@ -560,21 +579,66 @@ class Zigbee2MqttBridge:
                     continue
                 d = have.get(ieee)
                 if d is not None:
-                    d.name = e.get("friendly_name") or d.name
+                    new = e.get("friendly_name") or d.name
+                    if new != d.name:
+                        renamed.append((d, d.name))
+                        d.name = new
                     continue
                 cfg = {**_flags_of(e), "model": _model_of(e), **row,
                        "name": e.get("friendly_name") or ieee, "via": self.hub_id, "ieee": ieee}
                 d = Device(did, cfg)
                 self.devices.append(d)
                 added.append(d)
-            if added:
+            if added or renamed:
                 self._index()
+        for d, old in renamed:
+            # Z2M now publishes under the new name: follow it, and tell everyone the name
+            self._src.unsubscribe([f"{self.z2m_base}/{old}", f"{self.z2m_base}/{old}/availability"])
+            self._src.subscribe(f"{self.z2m_base}/{d.name}", qos=1)
+            self._src.subscribe(f"{self.z2m_base}/{d.name}/availability", qos=1)
+            for client in self._canonical_clients():
+                client.publish(f"{self._base(d)}/$meta", json.dumps(self._descriptor(d)), qos=1, retain=True)
+            try:    # the API keeps the name too, for phones, speakers and HEM
+                self.hub.register("zigbee", d.ieee, child=d.device_id, name=spoken_name(d.name))
+            except Exception as ex:  # noqa: BLE001 — the API down: Z2M still has it
+                print(f"hub: could not save the name of {d.device_id}: {ex}")
         if added:
             for client in self._canonical_clients():
                 self._on_connect(client, None, None, 0)     # $meta + cmd subscriptions
             if self._src is not self._client:
                 self._subscribe_source(self._src)
             self._publish_hub("hub.children", len(self.hub.children))
+
+    def _rename(self, d: Device, payload: str) -> None:
+        """"Name it" from the dashboard (ms/<site>/<child>/main/device.name/cmd): Zigbee2MQTT
+        renames the device, which also renames it in Home Assistant; when Z2M lists it under the
+        new name, _sync_known follows it, republishes $meta and saves the name with the API."""
+        try:
+            value = json.loads(payload)
+        except json.JSONDecodeError:
+            value = payload
+        if isinstance(value, dict):
+            value = value.get("v")
+        name = " ".join(str(value or "").split())
+        if not NAME_OK.match(name) or IEEE_NAME.match(name):
+            print(f"hub: name {name!r} for {d.device_id} refused: 1-40 letters, digits, spaces, - . , ' ( ) &")
+            return
+        with self._lock:
+            taken = any(o is not d and o.name.casefold() == name.casefold() for o in self.devices)
+        if taken or name == d.name:
+            if taken:
+                print(f"hub: name {name!r} for {d.device_id} refused: another device has it")
+            return
+        self._src.publish(f"{self.z2m_base}/bridge/request/device/rename",
+                          json.dumps({"from": d.ieee, "to": name, "homeassistant_rename": True}), qos=1)
+
+    def _handle_rename_reply(self, payload: str) -> None:
+        try:
+            reply = json.loads(payload)
+        except json.JSONDecodeError:
+            return
+        if isinstance(reply, dict) and reply.get("status") == "error":
+            print(f"hub: Zigbee2MQTT refused a rename: {reply.get('error')}")
 
     def _handle_hub_cmd(self, metric: str, payload: str) -> None:
         if metric != "hub.permit_join":

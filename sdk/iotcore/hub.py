@@ -135,7 +135,12 @@ class HubSession:
                                    {k: v for k, v in body.items() if v is not None},
                                    {"Authorization": f"Bearer {self.token}"})
         if status == 201:
+            # a new token comes back every time; only reconnect when it covers a new child
+            # (renaming one, or a re-pair, leaves the old token just as good)
+            before, pending = set(self.children), self._changed
             self._take(reply)
+            if self.children == before:
+                self._changed = pending
             return reply["child"]
         detail = reply.get("detail") if isinstance(reply, dict) else reply
         if status in (409, 422) and address:

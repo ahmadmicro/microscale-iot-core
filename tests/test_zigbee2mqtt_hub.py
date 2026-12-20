@@ -178,6 +178,40 @@ def test_a_device_that_joins_later_is_registered_without_a_restart(rig):
     assert wait_for(lambda: (obs.env(f"ms/{site}/hub-01/main/hub.children") or {}).get("v") == 3)
 
 
+def test_naming_a_device_renames_it_in_zigbee2mqtt_and_saves_it(rig):
+    b, site, obs, base, fake = rig["bridge"], rig["site"], rig["obs"], rig["base"], rig["fake"]
+    _settled(b, {"zb-a1b2c3", "pump-house"})
+    devices = _devices(base)
+    asked: list[dict] = []
+
+    def rename(c, u, m):            # what Zigbee2MQTT does: rename, then list the devices again
+        req = json.loads(m.payload)
+        asked.append(req)
+        for e in devices:
+            if req["from"] in (e["ieee_address"], e["friendly_name"]):
+                e["friendly_name"] = req["to"]
+        c.publish(f"{base}/bridge/response/device/rename", json.dumps({"status": "ok", "data": req}), qos=1)
+        c.publish(f"{base}/bridge/devices", json.dumps(devices), qos=1, retain=True)
+    fake.message_callback_add(f"{base}/bridge/request/device/rename", rename)
+    password = b._client._password
+
+    t = f"ms/{site}/zb-a1b2c3"
+    obs.publish(f"{t}/main/device.name/cmd", json.dumps("a/b"), qos=1)              # not a name
+    obs.publish(f"{t}/main/device.name/cmd", json.dumps("pump_plug"), qos=1)        # another device's
+    obs.publish(f"{t}/main/device.name/cmd", json.dumps("  Office   climate "), qos=1)
+    assert wait_for(lambda: asked)
+    time.sleep(0.5)
+    assert asked == [{"from": "0x00158d0004a1b2c3", "to": "Office climate", "homeassistant_rename": True}]
+
+    assert _ticks_until(b, lambda: json.loads(obs.seen.get(f"{t}/$meta", "{}")).get("name") == "Office climate")
+    listed = {c["child"]: c for c in rig["api"].get(f"/hubs/{site}/hub-01/children", headers=AUTH).json()}
+    assert listed["zb-a1b2c3"]["name"] == "Office climate"
+    assert b._client._password == password          # a name needs no new token, so no reconnect
+    # Zigbee2MQTT now publishes under the new name; the readings still reach the same device
+    fake.publish(f"{base}/Office climate", json.dumps({"temperature": 21.5}), qos=1)
+    assert wait_for(lambda: (obs.env(f"{t}/main/environment.temperature") or {}).get("v") == 21.5)
+
+
 def _forge_board() -> dict:
     """A Forge Zigbee board as Zigbee2MQTT lists it once the generated converter
     (Forge src/lib/render/zigbee-converter.ts) is loaded: each endpoint named after its part."""
