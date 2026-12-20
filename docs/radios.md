@@ -228,6 +228,18 @@ the same radio) send short frames:
   Ra-01SC, USB-C, a proper antenna on SMA or u.FL) and a node reference design (battery,
   deep-sleep) go into the library.
 
+**Built 20 Dec 2026 (step 6, software).** The spec is `docs/lora-link.md`.
+- **Frames and crypto:** `sdk/iotcore/lora.py`.
+- **Bridge:** `adapters/lora_bridge.py`, on the hub key, with `add-node`.
+- **Node library and modem:** `firmware/arduino/MicroscaleLoRa`.
+- **Metric ids:** `schema/canonical/lora-ids.yaml`, frozen.
+- **Checks:** the C++ core is checked against FIPS-197, RFC 4493 and the Python, byte for byte.
+  The node and the modem compile for an ESP32-C3.
+- **Boards:** an ATmega328 does not fit RadioLib, so LoRa nodes are ESP32, RP2040 or Mega class.
+
+Still to do: the bench check with two Ra-01SC boards, and the Forge `radio: lora` sketches and
+reference designs.
+
 ### 5b. LoRaWAN (later)
 
 For shop-bought LoRaWAN sensors (water meters, tank levels, soil, GPS trackers) and large

@@ -18,6 +18,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "firmware" / "micropython" / "iotcore_registry.py"
 OUT_CPP = ROOT / "firmware" / "arduino" / "MicroscaleIoT" / "src" / "iotcore_registry.h"
+OUT_LORA = ROOT / "firmware" / "arduino" / "MicroscaleLoRa" / "src" / "ms_lora_ids.h"
 
 
 def _doc() -> dict:
@@ -86,8 +87,31 @@ def generate_cpp() -> str:
     return "\n".join(lines) + "\n"
 
 
+def generate_lora() -> str:
+    """The LoRa link's one-byte metric ids (schema/canonical/lora-ids.yaml) as C defines,
+    with each enum's values in the order their index goes on air."""
+    doc = _doc()
+    ids = yaml.safe_load((ROOT / "schema" / "canonical" / "lora-ids.yaml").read_text())["ids"]
+    lines = [
+        "// GENERATED from schema/canonical/lora-ids.yaml by tools/gen_fw_registry.py",
+        "// Do not edit - re-run the generator. An id never changes meaning (docs/lora-link.md).",
+        "#pragma once",
+        "",
+    ]
+    for i, metric in sorted(ids.items()):
+        m = doc["metrics"][metric]
+        name = "MS_LORA_" + metric.upper().replace(".", "_")
+        note = ""
+        if m.get("enum"):
+            note = "  // " + ", ".join(f"{k} = {v}" for k, v in enumerate(m["enum"]))
+        elif m["unit"] == "bool":
+            note = "  // 0 = false, 1 = true"
+        lines.append(f"#define {name} {i}{note}")
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
-    outputs = [(OUT, generate()), (OUT_CPP, generate_cpp())]
+    outputs = [(OUT, generate()), (OUT_CPP, generate_cpp()), (OUT_LORA, generate_lora())]
     if len(sys.argv) > 1 and sys.argv[1] == "--check":
         stale = [str(p) for p, text in outputs if not p.exists() or p.read_text() != text]
         if stale:
