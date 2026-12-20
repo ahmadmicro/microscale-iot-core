@@ -21,6 +21,16 @@ The hub registers each child, and its token then covers its own topics and every
     GET    /hubs/{site}/{hub}/children  (PROVISION_TOKEN) the owner's view
     DELETE /hubs/{site}/{hub}/children/{child}  (PROVISION_TOKEN) the owner removes one
 
+Partner sites (all PROVISION_TOKEN; Forge checks who may act on which site):
+
+    POST   /sites                    a partner's new site pt-xxxxxxxx
+    GET    /sites?owner=|partner=    sites an account owns / services
+    GET    /sites/{site}
+    POST   /sites/{site}/transfer    a handover code, shown once, 14 days
+    DELETE /sites/{site}/transfer    cancel an unused one
+    POST   /sites/transfer/accept    {code, owner}: the site is the new owner's
+    DELETE /sites/{site}/partner     the owner removes the installer's access
+
 The broker reads each client's ACL from its JWT and nothing else, so a child is covered from
 the hub's next token: registering or removing a child returns one, and the hub reconnects with
 it. A child id is unique in its site: never another device's key, never another hub's child.
@@ -52,7 +62,7 @@ router = APIRouter()
 # topic-safe ids: they become MQTT topic levels, so no '/', '+', '#', '$', spaces
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 # first path segments the API already uses; a site with one of these names would be shadowed
-RESERVED_SITES = {"keys", "token", "health", "authz", "hub", "hubs"}
+RESERVED_SITES = {"keys", "token", "health", "authz", "hub", "hubs", "sites"}
 KEY_PREFIX = "msk_"
 
 DDL = """
@@ -94,6 +104,26 @@ CREATE TABLE IF NOT EXISTS hub_stock (
     claimed_at   timestamptz,
     claimed_by   text,
     key_sent_at  timestamptz                -- the hub last collected a key
+);
+-- sites a partner sets up for a customer and hands over (docs/hub.md "Partners")
+CREATE TABLE IF NOT EXISTS site_owners (
+    site           text PRIMARY KEY,        -- pt-xxxxxxxx, made here
+    owner          text NOT NULL,           -- forge:<account>; the partner until handover
+    partner        text,                    -- the installer; NULL once the owner removes them
+    label          text,
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    handed_over_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS site_owners_owner ON site_owners (owner);
+CREATE INDEX IF NOT EXISTS site_owners_partner ON site_owners (partner);
+CREATE TABLE IF NOT EXISTS site_transfers (
+    code_hash  text PRIMARY KEY,            -- sha256 of the handover code; the code is shown once
+    site       text NOT NULL REFERENCES site_owners(site),
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    used_at    timestamptz,
+    used_by    text
 );
 """
 
@@ -579,3 +609,158 @@ def collect_key(body: CollectRequest):
                     "VALUES (%s, %s, %s, %s, %s, 'hub')", (_hash(key), site, serial, "claimed hub", "claim"))
         cur.execute("UPDATE hub_stock SET key_sent_at=now() WHERE serial=%s", (serial,))
     return {"claimed": True, "site": site, "device": serial, "role": "hub", "key": key}
+
+
+# --- partner sites -------------------------------------------------------------------------
+# A partner (an installer) sets a site up before the customer has an account: makes the site,
+# claims hubs into it, issues device keys, then hands it over with a code the customer enters in
+# Forge. The site keeps its name, so no hub or device needs a new key and the history stays.
+# The partner keeps access (to service it) until the owner removes them. Who may act on a site
+# is Forge's check: it passes the signed-in account as owner / partner / by.
+
+TRANSFER_DAYS = 14
+_SELECT_SITE = "SELECT site, owner, partner, label, created_at, handed_over_at FROM site_owners"
+
+
+def _who(kind: str, value: str | None) -> str:
+    value = (value or "").strip()
+    if not value or len(value) > 200:
+        raise HTTPException(status_code=422, detail=f"{kind} is required (at most 200 characters)")
+    return value
+
+
+def _site_row(cur, site: str) -> dict:
+    cur.execute(_SELECT_SITE + " WHERE site=%s", (site,))
+    row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"no partner site {site}")
+    return row
+
+
+class SiteRequest(BaseModel):
+    owner: str
+    label: str | None = None
+
+
+@router.post("/sites", status_code=201)
+def create_site(body: SiteRequest, authorization: str | None = Header(None)):
+    """A partner's new site. The partner owns it, and is its partner, until the handover."""
+    _require_provisioner(authorization)
+    owner = _who("owner", body.owner)
+    label = (body.label or "").strip()[:120] or None
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        for _ in range(5):
+            site = "pt-" + "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
+            cur.execute("INSERT INTO site_owners (site, owner, partner, label) VALUES (%s, %s, %s, %s) "
+                        "ON CONFLICT (site) DO NOTHING", (site, owner, owner, label))
+            if cur.rowcount:
+                return _site_row(cur, site)
+    raise HTTPException(status_code=500, detail="could not pick a free site name")
+
+
+@router.get("/sites")
+def list_sites(owner: str | None = None, partner: str | None = None,
+               authorization: str | None = Header(None)):
+    """Sites an account owns (owner=) or installed and still services (partner=)."""
+    _require_provisioner(authorization)
+    if not owner and not partner:
+        raise HTTPException(status_code=422, detail="give owner= or partner=")
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        if owner:
+            cur.execute(_SELECT_SITE + " WHERE owner=%s ORDER BY created_at, site", (owner,))
+        else:
+            cur.execute(_SELECT_SITE + " WHERE partner=%s ORDER BY created_at, site", (partner,))
+        return cur.fetchall()
+
+
+@router.get("/sites/{site}")
+def get_site(site: str, authorization: str | None = Header(None)):
+    _require_provisioner(authorization)
+    site = _check_id("site", site)
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        return _site_row(cur, site)
+
+
+class TransferRequest(BaseModel):
+    by: str
+
+
+@router.post("/sites/{site}/transfer", status_code=201)
+def make_transfer(site: str, body: TransferRequest, authorization: str | None = Header(None)):
+    """A handover code for the site, shown once. A new code replaces any unused earlier one."""
+    _require_provisioner(authorization)
+    site = _check_id("site", site)
+    by = _who("by", body.by)
+    ensure_schema()
+    code = _code()
+    with _conn() as c, c.cursor() as cur:
+        _site_row(cur, site)
+        cur.execute("DELETE FROM site_transfers WHERE site=%s AND used_at IS NULL", (site,))
+        cur.execute("INSERT INTO site_transfers (code_hash, site, created_by, expires_at) "
+                    "VALUES (%s, %s, %s, now() + make_interval(days => %s)) RETURNING expires_at",
+                    (_hash(normalise_code(code)), site, by, TRANSFER_DAYS))
+        expires_at = cur.fetchone()["expires_at"]
+    return {"site": site, "code": code, "expires_at": expires_at}
+
+
+@router.delete("/sites/{site}/transfer")
+def cancel_transfer(site: str, authorization: str | None = Header(None)):
+    _require_provisioner(authorization)
+    site = _check_id("site", site)
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        _site_row(cur, site)
+        cur.execute("DELETE FROM site_transfers WHERE site=%s AND used_at IS NULL", (site,))
+        return {"site": site, "cancelled": cur.rowcount}
+
+
+class AcceptRequest(BaseModel):
+    code: str
+    owner: str
+
+
+@router.post("/sites/transfer/accept")
+def accept_transfer(body: AcceptRequest, authorization: str | None = Header(None)):
+    """The new owner enters the code: the site is theirs. The partner keeps access."""
+    _require_provisioner(authorization)
+    owner = _who("owner", body.owner)
+    code = normalise_code(body.code)
+    if len(code) != 12:
+        raise HTTPException(status_code=422, detail="a handover code is 12 letters and digits (xxxx-xxxx-xxxx)")
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT site, expires_at < now() AS expired, used_at, used_by FROM site_transfers "
+                    "WHERE code_hash=%s FOR UPDATE", (_hash(code),))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="no handover has that code: check it with your installer")
+        if row["used_at"] is not None:
+            if row["used_by"] == owner:
+                return {**_site_row(cur, row["site"]), "already": True}
+            raise HTTPException(status_code=409, detail="that handover code has been used")
+        if row["expired"]:
+            raise HTTPException(status_code=410, detail="that handover code has expired: ask your installer "
+                                                        "for a new one")
+        cur.execute("UPDATE site_transfers SET used_at=now(), used_by=%s WHERE code_hash=%s",
+                    (owner, _hash(code)))
+        cur.execute("UPDATE site_owners SET owner=%s, handed_over_at=now() WHERE site=%s", (owner, row["site"]))
+        return {**_site_row(cur, row["site"]), "already": False}
+
+
+@router.delete("/sites/{site}/partner")
+def remove_partner(site: str, authorization: str | None = Header(None)):
+    """The owner takes the installer's access away. Unused handover codes go with it."""
+    _require_provisioner(authorization)
+    site = _check_id("site", site)
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        row = _site_row(cur, site)
+        if row["partner"] == row["owner"]:
+            raise HTTPException(status_code=409, detail="the site has not been handed over: its partner "
+                                                        "still owns it")
+        cur.execute("UPDATE site_owners SET partner=NULL WHERE site=%s", (site,))
+        cur.execute("DELETE FROM site_transfers WHERE site=%s AND used_at IS NULL", (site,))
+        return _site_row(cur, site)

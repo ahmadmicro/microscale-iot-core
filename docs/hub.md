@@ -66,6 +66,29 @@ A hub leaves the bench with no key. It has a **serial**, a **factory secret** on
 collected its key. `GET /api/hubs/stock?site=<site>` lists the hubs claimed into a site, including
 one still in its box (no key collected yet): Forge's "Your hubs" page reads it.
 
+## Partners: set up, then hand over
+
+An installer (a **partner**) often sets a site up before the customer has an account. The
+partner signs in to Forge (an account flagged as a partner) and works from its partner page:
+
+1. **A new site:** `POST /api/sites {owner, label}` makes `pt-xxxxxxxx`, owned by the partner,
+   who is also its partner.
+2. **Hubs and devices:** the partner claims hubs into it with their label codes and makes device
+   keys for it, exactly as a customer does for their own site.
+3. **The handover:** `POST /api/sites/<site>/transfer {by}` makes a handover code
+   (`xxxx-xxxx-xxxx`, shown once, 14 days; a new code replaces an unused one). The customer
+   enters it on Forge's "Your hubs" page, which calls `POST /api/sites/transfer/accept {code,
+   owner}`. The site is theirs from then on.
+4. **The site keeps its name.** Hub keys, device keys, topics and history all name the site, so
+   nothing is re-keyed and no reading is lost.
+5. **The partner keeps access** to service the site until the owner removes it:
+   `DELETE /api/sites/<site>/partner`.
+
+`GET /api/sites?owner=` and `?partner=` list an account's sites. All of these take the
+provisioning token: Forge checks which signed-in account may act on which site. The tables are
+`site_owners` and `site_transfers` (code hashes only). A customer's own site (`forge-<hash>`) is
+not in `site_owners`; it is theirs by its name.
+
 ## Installing one (today, by hand)
 
 1. Raspberry Pi OS Lite 64-bit, Docker (`curl -fsSL https://get.docker.com | sh`), this repo.

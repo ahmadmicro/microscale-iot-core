@@ -62,6 +62,8 @@ def client(dsn, monkeypatch):
     with psycopg.connect(dsn) as c:
         c.execute("DROP TABLE IF EXISTS device_keys")
         c.execute("DROP TABLE IF EXISTS hub_children")
+        c.execute("DROP TABLE IF EXISTS site_transfers")
+        c.execute("DROP TABLE IF EXISTS site_owners")
     return TestClient(app)
 
 

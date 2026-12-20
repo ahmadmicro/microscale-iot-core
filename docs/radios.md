@@ -547,7 +547,8 @@ on the hub where the internet is unreliable (§5b); firmware updates as proposed
 Still open:
 
 1. **Hub variants to build first** — which radios, uplink and case the first partners need.
-2. **Partner role** in the provisioning API and the partner's view of its sites (§6a).
+2. ~~**Partner role** in the provisioning API and the partner's view of its sites (§6a).~~ Built
+   20 Dec 2026: the partner sets a site up and hands it over with a code (docs/hub.md "Partners").
 
 ---
 
