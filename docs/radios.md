@@ -373,6 +373,29 @@ Supported (Ahmad: "if not too costly"), and it is cheap because HA already does 
 - Cost: an add-on package, one bridge, the class→metric table and its tests — smaller than any
   single radio's hub work in §8, so it goes in early (step 5b).
 
+**Built 20 Dec 2026 (step 5b).** `adapters/home_assistant_bridge.py` on a hub key, over Home
+Assistant's WebSocket API. Choosing (Ahmad): the customer puts the HA label **Microscale** on a
+device (every entity it has that the table knows, not its config entities) or on one entity;
+labels added or removed later are picked up live. Each HA device is a child `ha-<last 6 hex of
+HA's device id>`; a device-less entity is a child of its own; a metric a device has twice gets a
+channel per entity (`l1`, `l2`). The table is `schema/ha-classes.yaml` (sensors: temperature in
+°C/°F/K, humidity, pressure, light, CO₂, power, energy, voltage, current, power factor, frequency,
+flow, water, battery, signal; binary sensors: motion/occupancy/presence, door/window/opening,
+moisture, power; switch, light and input_boolean as `device.relay`). Anything else is left out
+and named in the log. Climate, covers, fans and dimming are not sent yet (Ahmad: on/off first).
+Commands: `device.relay` -> `<domain>.turn_on/off`, acked ok when HA reports the state,
+`unreachable` after 10 s, `device_error` if HA refuses, `not_writable` / `out_of_range` at once;
+`device.name` renames the device in HA. A person's switch change in HA (a change carrying an HA
+user other than the bridge's own) is a hold on `<point>/hold`, `{v, by: "home-assistant:<name>",
+until: now + 60 min, prio: 90}` — the Matter bridge's hold topic; a wall switch or automation is
+a reading only. The add-on is `deploy/ha-addon/` (`homeassistant_api` only; options hub key,
+label, hold minutes; `build.sh` fills its `app/` from the repo). Checked: 12 tests against a
+simulated HA; a real Home Assistant 2026.12.3 (Docker, demo devices) end to end — labelled
+devices registered, °C reading, a command switched the light and was acked, a second user's
+switch made a hold named after them, a rename reached HA; the add-on image builds on HA's
+aarch64 base image. Not done: a real HA box with a Zigbee sensor (bench), and publishing the
+add-on (a GitHub add-on repository or prebuilt images: needs Ahmad's word).
+
 ---
 
 ## 7. Things that are easy to miss

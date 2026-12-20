@@ -1,0 +1,22 @@
+name: Microscale IoT core
+version: "0.1.0"
+slug: microscale_iot_core
+description: Send the Home Assistant devices you label "Microscale" to Microscale IoT core, and switch them from it.
+url: https://iot.microscale.net
+arch: [aarch64, amd64, armv7]
+startup: application
+boot: auto
+init: false
+# Home Assistant's WebSocket API through the Supervisor (ws://supervisor/core/websocket,
+# SUPERVISOR_TOKEN). Nothing else: no host network, no Supervisor API, no ports.
+homeassistant_api: true
+options:
+  hub_key: ""
+  label: Microscale
+  hold_minutes: 60
+schema:
+  hub_key: password
+  label: str
+  hold_minutes: int(0,1440)
+  api: url?
+  broker: str?

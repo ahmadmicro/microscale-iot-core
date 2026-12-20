@@ -2,3 +2,4 @@
 __pycache__/
 *.pyc
 deploy/data/
+deploy/ha-addon/microscale_iot_core/app/

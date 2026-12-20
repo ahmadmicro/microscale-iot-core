@@ -1,0 +1,16 @@
+configuration:
+  hub_key:
+    name: Hub key
+    description: The hub key Microscale made for your site. It is shown once, so keep it safe.
+  label:
+    name: Label
+    description: Devices and entities with this Home Assistant label are sent. Nothing else is.
+  hold_minutes:
+    name: Hold (minutes)
+    description: When someone switches a device in Home Assistant, Microscale leaves it that way for this long.
+  api:
+    name: API address
+    description: Leave empty for iot.microscale.net.
+  broker:
+    name: Broker address
+    description: Leave empty for iot.microscale.net.

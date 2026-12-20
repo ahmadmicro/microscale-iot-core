@@ -1,0 +1,49 @@
+# Home Assistant -> canonical metrics (adapters/home_assistant_bridge.py, docs/radios.md §6c).
+#
+# One table for every radio Home Assistant has (ZHA, Zigbee2MQTT, Matter, Wi-Fi integrations):
+# the bridge reads HA's own domain + device_class + unit, never a radio message.
+#
+#   <domain>:
+#     <device_class>: { metric: <canonical metric>, units: { <HA unit>: <conversion> } }
+#
+# A conversion is a number (canonical = HA value x number) or the name of a function in the
+# bridge (f_to_c, k_to_c). A unit not listed is refused for that entity (logged, not guessed).
+# For binary_sensor, "on"/"off" (quoted: bare on/off are YAML booleans) give the canonical value of HA's "on" and "off".
+# An entity whose class or unit is missing here is left out and named in the bridge's log.
+
+sensor:
+  temperature:     { metric: environment.temperature, units: { "°C": 1, "°F": f_to_c, "K": k_to_c } }
+  humidity:        { metric: environment.humidity,    units: { "%": 1 } }
+  moisture:        { metric: environment.humidity,    units: { "%": 1 } }
+  pressure:        { metric: environment.pressure,    units: { "hPa": 1, "mbar": 1, "kPa": 10, "Pa": 0.01, "bar": 1000, "psi": 68.9476, "inHg": 33.8639, "mmHg": 1.33322 } }
+  atmospheric_pressure: { metric: environment.pressure, units: { "hPa": 1, "mbar": 1, "kPa": 10, "Pa": 0.01, "inHg": 33.8639, "mmHg": 1.33322 } }
+  illuminance:     { metric: environment.illuminance, units: { "lx": 1 } }
+  carbon_dioxide:  { metric: environment.co2,         units: { "ppm": 1 } }
+  battery:         { metric: device.battery,          units: { "%": 1 } }
+  signal_strength: { metric: device.rssi,             units: { "dBm": 1, "dB": 1 } }
+  voltage:         { metric: electrical.voltage,      units: { "V": 1, "mV": 0.001, "kV": 1000 } }
+  current:         { metric: electrical.current,      units: { "A": 1, "mA": 0.001 } }
+  power:           { metric: electrical.active_power, units: { "W": 1, "kW": 1000, "MW": 1000000, "mW": 0.001 } }
+  apparent_power:  { metric: electrical.apparent_power, units: { "VA": 1, "kVA": 1000 } }
+  reactive_power:  { metric: electrical.reactive_power, units: { "var": 1, "kvar": 1000 } }
+  power_factor:    { metric: electrical.power_factor, units: { "%": 0.01, "": 1 } }
+  frequency:       { metric: electrical.frequency,    units: { "Hz": 1, "kHz": 1000 } }
+  energy:          { metric: electrical.energy,       units: { "Wh": 1, "kWh": 1000, "MWh": 1000000 } }
+  volume_flow_rate: { metric: flow.volumetric,        units: { "m³/h": 1, "L/min": 0.06, "L/h": 0.001, "L/s": 3.6 } }
+  water:           { metric: flow.volume_total,       units: { "m³": 1, "L": 0.001 } }
+
+binary_sensor:
+  motion:    { metric: environment.occupancy, "on": 1, "off": 0 }
+  occupancy: { metric: environment.occupancy, "on": 1, "off": 0 }
+  presence:  { metric: environment.occupancy, "on": 1, "off": 0 }
+  door:      { metric: environment.contact, "on": open, "off": closed }
+  window:    { metric: environment.contact, "on": open, "off": closed }
+  opening:   { metric: environment.contact, "on": open, "off": closed }
+  garage_door: { metric: environment.contact, "on": open, "off": closed }
+  moisture:  { metric: environment.leak, "on": true, "off": false }
+  power:     { metric: grid.available, "on": true, "off": false }
+
+# On/off things: whatever their device_class, they are relays the hub can switch.
+switch:        { metric: device.relay, writable: true }
+light:         { metric: device.relay, writable: true }
+input_boolean: { metric: device.relay, writable: true }
