@@ -1,0 +1,35 @@
+# The hub's settings (docs/hub.md). Copy to config/hub.yaml, put the hub key (issued with
+# role "hub") in config/hub.key, then run ./hubctl setup. Run setup again after any change here.
+
+hub:
+  api: https://iot.microscale.net/api
+  key_file: /config/hub.key
+cloud_broker:
+  url: wss://iot.microscale.net/mqtt
+
+interface: eth0            # the hub's network interface (Thread and Matter use it); wlan0 on Wi-Fi
+timezone: Africa/Lagos     # schedules run in this time
+
+# Radios are found by setup. Name one here only if setup cannot find it, and list ports it
+# must not touch (an RS-485 adapter on a Modbus line).
+# ports: { zigbee: /dev/serial/by-id/usb-..., zigbee_adapter: ember, thread: ..., lora: ... }
+# skip_ports: [/dev/serial/by-id/usb-FTDI_...]
+
+lora:
+  band: 868                # 433 for Ra-01 nodes (10 mW)
+
+# Matter devices on Wi-Fi join this network (Thread devices need nothing here)
+# wifi: { ssid: Shop, password_file: /config/wifi.psk }
+
+# Switch points at set times, internet or not
+schedules: []
+#  - name: Security lights on
+#    at: "18:30"
+#    device: zb-a1b2c3
+#    metric: device.relay
+#    value: "on"           # device.relay takes on / off
+
+# The HEM kernel (needs the microscale-hem repo beside this one, or HEM_SRC in .env)
+# hem:
+#   site_file: /config/hem/site.yaml
+#   live: false            # false = --dry-run: decide, but touch nothing

@@ -327,7 +327,11 @@
     }
 
     function refresh() {
-      if (!spec.api) { meta.textContent = "no historian api configured"; return; }
+      if (!spec.api) {
+        meta.textContent = spec.lan ? "history is on iot.microscale.net: this is the hub's own copy"
+                                    : "no historian api configured";
+        return;
+      }
       var end = new Date(), start = new Date(end.getTime() - (def.hours || 24) * 3600e3);
       var q = "metric=" + encodeURIComponent(def.metric) +
         "&device=" + encodeURIComponent(def.device) +
@@ -649,7 +653,11 @@
 
     var opts = { reconnectPeriod: 2000 };
     if (token) { opts.username = "dashboard"; opts.password = token; }
-    client = mqtt.connect(spec.broker, opts);
+    // a hub's LAN copy names its broker by path ("/mqtt"): the page's own host serves it
+    var brokerUrl = spec.broker.charAt(0) === "/"
+      ? (location.protocol === "https:" ? "wss://" : "ws://") + location.host + spec.broker
+      : spec.broker;
+    client = mqtt.connect(brokerUrl, opts);
     client.on("connect", function () { conn("on", "live"); subscribeAll(); });
     client.on("reconnect", function () { conn("off", "reconnecting…"); });
     client.on("close", function () { conn("off", "offline"); });

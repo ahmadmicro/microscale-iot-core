@@ -419,7 +419,28 @@ of it finding the device on the Mac's network), readings, a command acked in 0.1
 at the device a reading only, a rename written to the device's NodeLabel; and the same again
 from the dashboard in a browser. *Not done:* the OTBR on an ESP32-H2 radio and a Thread device
 paired over Bluetooth (bench); the hub image that runs the three programs (step 1b); the Forge
-`radio: thread` sketches.
+`radio: thread` sketches (since built: Forge c5c31439, compiled for the C6 and H2 on 4.0.0).
+
+**Built 20 Dec 2026 (step 1b, first part: the cloud link and the hub bundle).** See docs/hub.md.
+`hub/cloud_link.py` is the one program on a hub that talks to the cloud. It holds the hub key and
+answers the bridges on a local copy of the provisioning API, so the bridges run unchanged and a
+device paired offline is a child at once (the cloud's id rule, now also in
+`iotcore.hub.child_id`). It spools readings on disk and replays them `q:stale`, takes cloud
+commands on a clean session with ids deduplicated, keeps commands made on the hub on the hub,
+owns the hub's `$meta`/`$online`, and keeps a LAN copy of the dashboard. `deploy/hub/` holds
+the bundle: the hub's mosquitto (users `hub` and `dashboard`, the LAN code), the cloud link,
+`hub/scheduler.py`, the LAN dashboard, and profiles for Zigbee, Thread/Matter, LoRa and HEM.
+`hub/setup.py` (`./hubctl setup`) finds the radios by asking each serial port in its own
+protocol (LoRa Modem hello, Spinel, ASH, ZNP) and writes every config. *Found on the way:*
+RadioLib 8.0 changed `begin()` and dropped the packet callbacks, so MicroscaleLoRa does not build
+on it. The library (0.1.1) now depends on `<8.0.0`, and Forge's sketches name 7.7.1.
+*Checked:* the bench check simulated with the real provisioning API and two real brokers
+(`tests/test_cloud_link.py`): internet cut, local switching, a device paired offline, a restart
+offline, reconnection, stale replay in order, no command run twice. Also checked: the hub
+broker's passwords and ACL on a real mosquitto, the scheduler, and the compose file. The full
+suite: 314 passed.
+*Not done:* the images built and run on a Pi with real radios (bench); the claim code and the
+partner role (new tables: SQL first); the flashable SD-card image.
 
 ---
 

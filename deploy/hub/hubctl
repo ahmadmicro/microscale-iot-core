@@ -1,0 +1,27 @@
+#!/bin/sh
+# The hub's one command (docs/hub.md). Run it in deploy/hub on the hub.
+#   ./hubctl setup     find the radios, write configs and .env, (re)start everything
+#   ./hubctl status    what the cloud link sees
+#   ./hubctl logs [service]
+set -e
+cd "$(dirname "$0")"
+case "${1:-status}" in
+  setup)
+    [ -f config/hub.yaml ] || { echo "Copy hub.example.yaml to config/hub.yaml first."; exit 1; }
+    [ -s config/hub.key ] || { echo "Put the hub key in config/hub.key first (issued with role hub)."; exit 1; }
+    chmod 600 config/hub.key
+    docker compose build -q
+    HUB_HOSTNAME="$(hostname)" docker compose --profile setup run --rm setup
+    docker compose up -d --remove-orphans
+    ;;
+  status)
+    curl -fsS http://127.0.0.1:8091/health && echo || echo "the cloud link is not answering: ./hubctl logs cloud-link"
+    docker compose ps --format "table {{.Service}}\t{{.Status}}"
+    ;;
+  logs)
+    shift; docker compose logs --tail 100 -f "$@"
+    ;;
+  *)
+    echo "usage: ./hubctl setup | status | logs [service]"; exit 1
+    ;;
+esac

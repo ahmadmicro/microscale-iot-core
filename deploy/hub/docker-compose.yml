@@ -1,0 +1,160 @@
+# The Microscale hub (docs/hub.md): one bundle for every hub variant.
+#
+#   ./hubctl setup      find the radios, write the configs and .env (COMPOSE_PROFILES), start
+#   ./hubctl status     what the cloud link sees: site, cloud up or not, spool, children
+#
+# Always on: the hub's broker, the cloud link (the only program that talks to the cloud), the
+# scheduler and the LAN dashboard. A radio's profile is on when setup found that radio:
+#   zigbee  Zigbee2MQTT + the Zigbee bridge
+#   thread  OpenThread border router + matter.js Matter server + the Matter bridge
+#   lora    the LoRa link bridge (our Modem firmware on USB)
+#   hem     the HEM kernel (hub.yaml has a `hem:` section)
+#
+# Everything uses the host's network, on loopback: Matter and Thread need it (mDNS, IPv6,
+# the Thread interface), and one network for all keeps every address 127.0.0.1. Only the
+# LAN dashboard (port 80) is reachable from the site's network.
+x-hub: &hub
+  build: { context: ../.., dockerfile: deploy/hub/Dockerfile }
+  image: microscale-hub:local
+  network_mode: host
+  restart: unless-stopped
+  environment:
+    TZ: ${TZ:-Africa/Lagos}
+  volumes:
+    - ./config:/config
+    - hub-data:/data
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2.0.20
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./config/mosquitto/passwd:/mosquitto/config/passwd:ro
+      - ./config/mosquitto/acl:/mosquitto/config/acl:ro
+      - mosquitto-data:/mosquitto/data
+
+  cloud-link:
+    <<: *hub
+    depends_on: [mosquitto]
+    command: ["python", "-m", "hub.cloud_link", "/config/run/link.yaml"]
+
+  scheduler:
+    <<: *hub
+    depends_on: [mosquitto, cloud-link]
+    command: ["python", "-m", "hub.scheduler", "/config/run/link.yaml"]
+
+  lan-web:
+    image: nginx:1.27-alpine
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../../dashboard:/srv/pwa:ro
+      - hub-data:/srv/data:ro       # the cloud link writes /data/site/dashboard.json
+
+  # run by ./hubctl setup, not by `up`: it probes the serial ports
+  setup:
+    <<: *hub
+    restart: "no"
+    profiles: [setup]
+    privileged: true
+    volumes:
+      - .:/deploy
+      - /dev:/dev
+      - /run/udev:/run/udev:ro
+    environment:
+      HUB_HOSTNAME: ${HUB_HOSTNAME:-}
+    command: ["python", "-m", "hub.setup", "--deploy-dir", "/deploy"]
+
+  # ── Zigbee ──────────────────────────────────────────────────────────────────
+  zigbee2mqtt:
+    image: koenkk/zigbee2mqtt:2.7.1
+    profiles: [zigbee]
+    network_mode: host
+    restart: unless-stopped
+    depends_on: [mosquitto]
+    environment:
+      TZ: ${TZ:-Africa/Lagos}
+    devices:
+      - ${ZIGBEE_PORT:-/dev/null}:/dev/zigbee
+    volumes:
+      - ./config/z2m:/app/data
+
+  zigbee-bridge:
+    <<: *hub
+    profiles: [zigbee]
+    depends_on: [cloud-link, zigbee2mqtt]
+    command: ["python", "adapters/zigbee2mqtt_bridge.py", "/config/run/zigbee2mqtt_bridge.yaml"]
+
+  # ── Thread + Matter ────────────────────────────────────────────────────────
+  otbr:
+    image: openthread/otbr:latest
+    profiles: [thread]
+    network_mode: host
+    restart: unless-stopped
+    privileged: true            # it makes the wpan0 interface and sets IPv6 forwarding
+    devices:
+      - ${THREAD_PORT:-/dev/null}:/dev/thread-rcp
+    command: ["--radio-url", "spinel+hdlc+uart:///dev/thread-rcp?uart-baudrate=460800",
+              "--backbone-interface", "${HUB_IFACE:-eth0}"]
+
+  matter-server:
+    build: { context: ., dockerfile: matter-server.Dockerfile }
+    image: microscale-matter-server:1.6.2
+    profiles: [thread]
+    network_mode: host
+    restart: unless-stopped
+    privileged: true            # Bluetooth: commissioning a new Thread device starts over BLE
+    volumes:
+      - /run/dbus:/run/dbus:ro
+      - matter-data:/data
+    # --enable-test-net-dcl: Forge boards carry Matter test certificates (vendor 0xFFF1)
+    command: ["--storage-path", "/data", "--listen-address", "127.0.0.1",
+              "--primary-interface", "${HUB_IFACE:-eth0}", "--enable-test-net-dcl",
+              "--bluetooth-adapter", "0", "--disable-dashboard"]
+
+  matter-bridge:
+    <<: *hub
+    profiles: [thread]
+    depends_on: [cloud-link, matter-server, otbr]
+    command: ["python", "adapters/matter_controller_bridge.py", "/config/run/matter_controller_bridge.yaml"]
+
+  # ── LoRa ───────────────────────────────────────────────────────────────────
+  lora-bridge:
+    <<: *hub
+    profiles: [lora]
+    depends_on: [cloud-link]
+    devices:
+      - ${LORA_PORT:-/dev/null}:/dev/lora
+    command: ["python", "adapters/lora_bridge.py", "/config/run/lora_bridge.yaml"]
+
+  # ── HEM ────────────────────────────────────────────────────────────────────
+  hem:
+    profiles: [hem]
+    network_mode: host
+    restart: unless-stopped
+    depends_on: [mosquitto]
+    build:
+      context: ${HEM_SRC:-../../../microscale-hem}
+      dockerfile_inline: |
+        FROM python:3.11-slim
+        WORKDIR /app
+        COPY requirements.txt .
+        RUN pip install --no-cache-dir -r requirements.txt
+        COPY hem/ hem/
+    image: microscale-hem:local
+    volumes:
+      - ./config:/config:ro
+    environment:
+      TZ: ${TZ:-Africa/Lagos}
+      HEM_SITE: ${HEM_SITE:-/config/hem/site.yaml}
+      HEM_ARGS: ${HEM_ARGS:---dry-run}
+    # --dry-run until the site is commissioned (hub.yaml: hem.live: true)
+    command: ["sh", "-c", "exec python -m hem \"$$HEM_SITE\" --host 127.0.0.1 --port 1883 --username hub --password \"$$(cat /config/secrets/hub.pw)\" $$HEM_ARGS"]
+
+volumes:
+  hub-data:
+  mosquitto-data:
+  matter-data:

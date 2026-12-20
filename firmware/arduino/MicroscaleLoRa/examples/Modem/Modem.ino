@@ -52,7 +52,13 @@ void setup() {
 void handleLine(const String& line) {
   JsonDocument d;
   if (deserializeJson(d, line)) return;
-  if (d["cfg"].is<JsonObject>()) {
+  if (d["hello"].is<int>()) {                         // the hub's setup asking what is on this port
+    JsonDocument r;
+    r["modem"] = "microscale-lora";
+    r["v"] = 1;
+    serializeJson(r, Serial);
+    Serial.println();
+  } else if (d["cfg"].is<JsonObject>()) {
     rx.mhz = d["cfg"]["f"].as<double>() / 1e6;
     rx.sf = d["cfg"]["sf"] | 9;
     rx.khz = (d["cfg"]["bw"] | 125000) / 1000.0;

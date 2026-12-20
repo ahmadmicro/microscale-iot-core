@@ -24,6 +24,7 @@ live in one place:
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -33,6 +34,21 @@ from typing import Any, Callable
 Http = Callable[[str, str, dict | None, dict], tuple[int, Any]]
 
 RENEW_AT = 0.8          # of the token's lifetime
+# radio -> child id prefix; historian/provision.py has the same table and rule
+# (tests/test_cloud_link.py fails if the two ever differ)
+RADIOS = {"zigbee": "zb", "thread": "th", "lora": "lora", "ble": "ble", "ha": "ha", "matter": "mt"}
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+def child_id(radio: str, address: str | None) -> str:
+    """The id the provisioning API gives a child it is not told one for: the radio's prefix and
+    the last 6 hex digits of its address. A hub works it out itself when the internet is down."""
+    hexits = re.sub(r"[^0-9a-f]", "", (address or "").lower().removeprefix("0x"))
+    if len(hexits) < 6:
+        raise ValueError("give a child id, or a radio address with at least 6 hex digits")
+    return f"{RADIOS[radio]}-{hexits[-6:]}"
+
+
 MAX_BACKOFF_S = 600.0
 
 
@@ -147,4 +163,20 @@ class HubSession:
             self.refused[address] = str(detail)
             print(f"hub: {radio} device {address} not registered: {detail}")
             return None
+        raise HubError(status, detail)
+
+    def unregister(self, child: str) -> bool:
+        """Remove a child. True when it is gone (or was never there); the old token keeps
+        covering it until it expires, which is harmless: nothing publishes for it any more."""
+        status, reply = self._http("DELETE", f"{self.api}/hub/children/{child}", None,
+                                   {"Authorization": f"Bearer {self.token}"})
+        if status == 200:
+            before, pending = set(self.children), self._changed
+            self._take(reply)
+            self._changed = pending or self.children != before
+            return True
+        if status == 404:
+            self.children.discard(child)
+            return True
+        detail = reply.get("detail") if isinstance(reply, dict) else reply
         raise HubError(status, detail)

@@ -1,0 +1,3 @@
+# a hub's own settings, key and secrets never go in the repo
+*
+!.gitignore
