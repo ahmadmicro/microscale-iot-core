@@ -40,20 +40,45 @@ internet returns.
 - **First boot needs the internet once,** so the hub can learn its site from its key. After that
   it starts with no internet at all.
 
-## Installing one (a partner, today)
+## Claiming a hub
+
+A hub leaves the bench with no key. It has a **serial**, a **factory secret** on its card and a
+**claim code** on its label.
+
+1. **Stocking it (us):** `python tools/stock_hub.py --config-dir <card>/deploy/hub/config`
+   calls `POST /api/hubs/stock` (provisioning token). It writes `factory.json` (serial + secret,
+   mode 600) on the card and prints the label: the serial and the code, `xxxx-xxxx-xxxx`. The API
+   keeps only hashes of the secret and the code, so neither can be shown again.
+2. **Claiming it (the customer, through Forge, or a partner):** `POST /api/hubs/claim
+   {code, site, claimed_by}`. The code may be typed in any case, with spaces or dashes.
+   Claiming it again into the same site is fine; into another site is refused until the hub is
+   released.
+3. **The hub collects its key:** with no key, the cloud link asks `POST /api/hub/claim {serial,
+   secret}` every 30 s. The answer is 202 until the hub is claimed, then a hub key, which it saves
+   in `config/hub.key` (mode 600) before carrying on as usual. Nobody types a key in.
+4. **One key per claim.** Asking again only works while the key it was given has never been
+   used (the reply was lost on the way). After that, revoking the hub's key really cuts it off.
+5. **Releasing it** (sold on, swapped under warranty): `DELETE /api/hubs/stock/<serial>/claim`.
+   This revokes its key and forgets its children, and the code can then be claimed again. A
+   released hub's key is refused, so it goes back to asking with its secret.
+
+`GET /api/hubs/stock/<serial>` shows a hub's state: where it is claimed, by whom, when it
+collected its key.
+
+## Installing one (today, by hand)
 
 1. Raspberry Pi OS Lite 64-bit, Docker (`curl -fsSL https://get.docker.com | sh`), this repo.
-2. Issue a hub key: `POST /api/keys {"site": …, "device": "hub-01", "role": "hub"}` with the
-   provisioning token. Put it in `deploy/hub/config/hub.key`.
+2. Either stock it (above) so it collects its own key, or issue a hub key directly
+   (`POST /api/keys {"site": …, "device": "hub-01", "role": "hub"}`) into `config/hub.key`.
 3. `cp deploy/hub/hub.example.yaml deploy/hub/config/hub.yaml`, set the interface, time zone,
    LoRa band and any schedules.
 4. Plug in the radios, then `cd deploy/hub && ./hubctl setup`. It prints the radios it found and
    the LAN dashboard link with its code (`http://<hub>.local/?token=xxxx-xxxx-xxxx`).
-5. `./hubctl status` shows what the cloud link sees: site, cloud up, spooled readings, children
-   waiting for the cloud.
+5. `./hubctl status` shows what the cloud link sees: claimed or waiting, site, cloud up,
+   spooled readings, children waiting for the cloud.
 
-The claim code (a hub claimed by the code on its label, no terminal) and the partner role are the
-next part of step 1b. They need new tables in the provisioning database.
+Still to come: Forge's "Add a hub" box (the customer types the label's code) and the partner
+role (a partner claims hubs into the sites it looks after, and the customer can remove it).
 
 ## Radio detection
 
@@ -65,7 +90,7 @@ not found, and `skip_ports:` keeps setup off a port (an RS-485 adapter on a Modb
 
 ## Not yet checked on hardware
 
-Tested here: the cloud link against the real provisioning API and two real brokers, with the
+Tested here: claiming (`tests/test_hub_claim.py`, the real API), the cloud link against the real provisioning API and two real brokers, with the
 internet cut mid-test, a restart while offline, and reconnection (`tests/test_cloud_link.py`).
 Also tested: setup's configs, the broker's passwords and ACL (real mosquitto), the scheduler, and
 the compose file. **Not yet run on a Pi:** the images have not been built here (no Docker daemon

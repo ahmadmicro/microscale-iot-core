@@ -179,7 +179,9 @@ def write_configs(deploy: Path, cfg: dict, radios: dict[str, dict]) -> dict[str,
     hub = cfg.get("hub") or {}
     link = {
         "hub": {"api": hub.get("api", "https://iot.microscale.net/api"),
-                "key_file": hub.get("key_file", "/config/hub.key")},
+                "key_file": hub.get("key_file", "/config/hub.key"),
+                # a hub from stock: its key is collected into key_file once it is claimed
+                "factory_file": hub.get("factory_file", "/config/factory.json")},
         "cloud_broker": cfg.get("cloud_broker") or {"url": "wss://iot.microscale.net/mqtt"},
         "local_broker": {"url": LOCAL_BROKER, "username": "hub", "password_file": "/config/secrets/hub.pw"},
         "local_api": {"listen": "127.0.0.1:8091", "key_file": "/config/secrets/local.key"},

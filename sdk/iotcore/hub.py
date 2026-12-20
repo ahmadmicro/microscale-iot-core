@@ -91,6 +91,7 @@ class HubSession:
         self._changed = False
         self._retry_at = 0.0
         self._backoff = 5.0
+        self.revoked = False                    # the API said 401 to the key: revoked or unknown
 
     # ---- token ----
     def _take(self, reply: dict) -> None:
@@ -112,6 +113,7 @@ class HubSession:
             raise HubError(403, "this key is not a hub key: issue it with role \"hub\"")
         self._take(body)
         self._backoff = 5.0
+        self.revoked = False
 
     def due(self) -> bool:
         """Time to renew (or to retry a failed login)."""
@@ -126,6 +128,8 @@ class HubSession:
             self.login()
             return True
         except (HubError, OSError) as e:
+            if isinstance(e, HubError) and e.status == 401:
+                self.revoked = True
             self._retry_at = self._clock() + self._backoff
             self._backoff = min(self._backoff * 2, MAX_BACKOFF_S)
             print(f"hub: token renewal failed ({e}); next try in {self._retry_at - self._clock():.0f} s")

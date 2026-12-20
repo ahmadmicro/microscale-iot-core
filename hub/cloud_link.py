@@ -59,11 +59,16 @@ SPOOL_MAX_ROWS = 200_000            # ~50 MB; the oldest go first when a long ou
 REPLAY_BATCH = 200                  # spooled readings sent per pass
 DEDUPE_KEEP = 2000                  # command ids remembered
 DASHBOARD_EVERY_S = 3600.0
+CLAIM_EVERY_S = 30.0                # a hub waiting to be claimed asks this often
 LOCAL_TOKEN_TTL = 365 * 86400       # the hub's own broker: the password never expires
 
 
 def _read(path: str | None) -> str:
-    return Path(path).read_text().strip() if path else ""
+    """A secret from a file; "" when there is none yet (a hub from stock has no key file)."""
+    try:
+        return Path(path).read_text().strip() if path else ""
+    except FileNotFoundError:
+        return ""
 
 
 def _secret(cfg: dict, name: str) -> str:
@@ -191,11 +196,18 @@ class CloudLink:
         self._lock = threading.RLock()
         hub = cfg.get("hub") or {}
         key = hub.get("key") or os.environ.get("HUB_KEY") or _read(hub.get("key_file"))
-        if not key:
-            raise SystemExit("the cloud link needs the hub key: hub.key, hub.key_file or HUB_KEY")
         self.api = hub.get("api", "https://iot.microscale.net/api").rstrip("/")
         self._http = http or urllib_http
-        self.session = HubSession(self.api, key, http=self._http, clock=clock)
+        # a hub from stock has no key yet, only its factory secret: it collects its key once a
+        # customer or partner claims it by the code on its label (docs/hub.md)
+        self._key_file = Path(hub["key_file"]) if hub.get("key_file") else None
+        self._factory = self._load(Path(hub["factory_file"]), None) if hub.get("factory_file") else None
+        self._claim_at = 0.0
+        self.claim_state = "claimed" if key else "waiting"
+        if not key and not (self._factory and self._key_file):
+            raise SystemExit("the cloud link needs the hub key (hub.key, hub.key_file or HUB_KEY), or a "
+                             "factory_file and a key_file to collect one into once the hub is claimed")
+        self.session: HubSession | None = HubSession(self.api, key, http=self._http, clock=clock) if key else None
 
         self.state = Path(cfg.get("state_dir", "/data"))
         self.state.mkdir(parents=True, exist_ok=True)
@@ -267,8 +279,10 @@ class CloudLink:
     def local_token(self) -> tuple[int, dict]:
         with self._lock:
             if not self.site:
-                return 503, {"detail": "the hub has not reached the cloud yet: it needs the internet "
-                                       "once, to learn its site"}
+                why = ("the hub is not claimed yet: claim it with the code on its label"
+                       if self.session is None else
+                       "the hub has not reached the cloud yet: it needs the internet once, to learn its site")
+                return 503, {"detail": why}
             return 200, self._token_body()
 
     def local_register(self, body: dict) -> tuple[int, dict]:
@@ -319,7 +333,7 @@ class CloudLink:
 
     def health(self) -> dict:
         with self._lock:
-            return {"site": self.site, "hub": self.hub_id, "cloud": self.cloud_up,
+            return {"site": self.site, "hub": self.hub_id, "cloud": self.cloud_up, "claim": self.claim_state,
                     "spooled": len(self.spool), "dropped": self.spool.dropped,
                     "children": len([c for c in self.children.values() if not c.get("removed")]),
                     "pending": sorted(c for c, d in self.children.items() if not d.get("synced"))}
@@ -328,6 +342,9 @@ class CloudLink:
     def _cloud_sync(self) -> None:
         """Log in or renew, then tell the cloud about children added or removed on the hub."""
         if not self.session.renew() or not self.session.token or not self.session.site:
+            if self._factory and self._key_file and (self.session.revoked or not self.session.token):
+                # the key is refused (the hub was released, or claimed again): back to the claim
+                self._collect_key()
             return                                  # offline, or between login retries
         with self._lock:
             if (self.site, self.hub_id) != (self.session.site, self.session.hub):
@@ -584,7 +601,42 @@ class CloudLink:
         tmp.write_text(json.dumps(spec))
         tmp.replace(self._dash_out)
 
+    def _collect_key(self) -> None:
+        """No key yet: ask, with the factory secret, whether the hub has been claimed."""
+        if self._clock() < self._claim_at:
+            return
+        self._claim_at = self._clock() + CLAIM_EVERY_S
+        try:
+            status, reply = self._http("POST", f"{self.api}/hub/claim",
+                                       {"serial": self._factory["serial"], "secret": self._factory["secret"]}, {})
+        except OSError as e:
+            print(f"cloud link: waiting to be claimed; the cloud is out of reach ({e})")
+            return
+        if status == 202:
+            if self.claim_state != "waiting":
+                print(f"cloud link: hub {self._factory['serial']} is waiting to be claimed")
+            self.claim_state = "waiting"
+            return
+        if status != 200 or not isinstance(reply, dict) or not reply.get("key"):
+            self.claim_state = f"refused ({status})"
+            self._claim_at = self._clock() + 600
+            why = reply.get("detail") if isinstance(reply, dict) else reply
+            print(f"cloud link: the cloud would not give this hub a key ({status}: {why})")
+            return
+        self._key_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._key_file.with_suffix(".tmp")
+        tmp.write_text(reply["key"] + "\n")
+        tmp.chmod(0o600)
+        tmp.replace(self._key_file)
+        self.session = HubSession(self.api, reply["key"], http=self._http, clock=self._clock)
+        self.claim_state = "claimed"
+        print(f"cloud link: claimed into {reply['site']} as {reply['device']}; key saved")
+
     def tick(self) -> None:
+        if self.session is None:
+            self._collect_key()
+            if self.session is None:
+                return
         try:
             self._cloud_sync()
         except OSError as e:

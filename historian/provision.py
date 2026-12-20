@@ -44,7 +44,7 @@ import re
 import secrets
 import time
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Response
 from pydantic import BaseModel
 
 router = APIRouter()
@@ -83,6 +83,18 @@ CREATE TABLE IF NOT EXISTS hub_children (
     PRIMARY KEY (site, child)
 );
 CREATE INDEX IF NOT EXISTS hub_children_hub ON hub_children (site, hub);
+-- hubs we have made, before and after a customer claims one (docs/hub.md "Claiming a hub")
+CREATE TABLE IF NOT EXISTS hub_stock (
+    serial       text PRIMARY KEY,          -- the hub's device id once claimed
+    secret_hash  text NOT NULL,             -- sha256 of the factory secret on the hub's card
+    code_hash    text NOT NULL UNIQUE,      -- sha256 of the claim code on its label
+    note         text,                      -- variant, batch
+    made_at      timestamptz NOT NULL DEFAULT now(),
+    site         text,                      -- set when claimed
+    claimed_at   timestamptz,
+    claimed_by   text,
+    key_sent_at  timestamptz                -- the hub last collected a key
+);
 """
 
 ROLES = ("device", "hub")
@@ -406,3 +418,151 @@ def owner_remove_child(site: str, hub: str, child: str,
     _check_id("site", site), _check_id("device", hub), _check_id("device", child)
     ensure_schema()
     return _remove(site, hub, child, reply_token=False)
+
+
+# --- claiming a hub --------------------------------------------------------------------------
+# A hub leaves us with a serial, a factory secret on its card and a claim code on its label;
+# the database keeps hashes of the secret and the code. The customer (through Forge) or a
+# partner claims it into a site with the code. The hub, which has no key yet, asks with its
+# secret until it is claimed, then gets a hub key once. Nobody types a key in.
+
+CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"     # read off a label: no 0/o, 1/l/i
+
+
+def _code() -> str:
+    raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(12))
+    return "-".join(raw[i:i + 4] for i in range(0, 12, 4))
+
+
+def normalise_code(code: str) -> str:
+    return re.sub(r"[^0-9a-z]", "", (code or "").lower())
+
+
+class StockRequest(BaseModel):
+    serial: str | None = None
+    note: str | None = None
+
+
+@router.post("/hubs/stock", status_code=201)
+def stock_hub(body: StockRequest, authorization: str | None = Header(None)):
+    """A new hub off the bench: its serial, its factory secret (for its card) and its claim code
+    (for its label). Both are shown here once and never again."""
+    _require_provisioner(authorization)
+    ensure_schema()
+    serial = _check_id("device", body.serial) if body.serial else \
+        "hub-" + "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
+    secret, code = "msf_" + secrets.token_urlsafe(32), _code()
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("INSERT INTO hub_stock (serial, secret_hash, code_hash, note) VALUES (%s, %s, %s, %s) "
+                    "ON CONFLICT (serial) DO NOTHING", (serial, _hash(secret), _hash(normalise_code(code)), body.note))
+        if not cur.rowcount:
+            raise HTTPException(status_code=409, detail=f"hub {serial} is already in stock")
+    return {"serial": serial, "secret": secret, "code": code}
+
+
+def _stock_row(cur, serial: str) -> dict:
+    cur.execute("SELECT serial, note, made_at, site, claimed_at, claimed_by, key_sent_at "
+                "FROM hub_stock WHERE serial=%s", (serial,))
+    row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"no hub {serial}")
+    return row
+
+
+@router.get("/hubs/stock/{serial}")
+def stock_status(serial: str, authorization: str | None = Header(None)):
+    _require_provisioner(authorization)
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        return _stock_row(cur, _check_id("device", serial))
+
+
+class ClaimRequest(BaseModel):
+    code: str
+    site: str
+    claimed_by: str | None = None      # who claimed it: "forge:<account>", a partner id
+
+
+@router.post("/hubs/claim")
+def claim_hub(body: ClaimRequest, authorization: str | None = Header(None)):
+    """Put a hub into a site by the code on its label. Claiming it again into the same site is
+    fine (a retry); into another site is refused until it is released."""
+    _require_provisioner(authorization)
+    site = _check_id("site", body.site)
+    code = normalise_code(body.code)
+    if len(code) != 12:
+        raise HTTPException(status_code=422, detail="a claim code is 12 letters and digits (xxxx-xxxx-xxxx)")
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT serial, site FROM hub_stock WHERE code_hash=%s FOR UPDATE", (_hash(code),))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="no hub has that code: check the label")
+        serial = row["serial"]
+        if row["site"] == site:
+            return {"site": site, "hub": serial, "already": True}
+        if row["site"]:
+            raise HTTPException(status_code=409, detail="that hub belongs to another site: its owner "
+                                                        "must release it first")
+        cur.execute("SELECT 1 FROM device_keys WHERE site=%s AND device=%s AND revoked_at IS NULL "
+                    "UNION SELECT 1 FROM hub_children WHERE site=%s AND child=%s", (site, serial, site, serial))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail=f"{site} already has a device {serial}")
+        cur.execute("UPDATE hub_stock SET site=%s, claimed_at=now(), claimed_by=%s, key_sent_at=NULL "
+                    "WHERE serial=%s", (site, body.claimed_by, serial))
+    return {"site": site, "hub": serial, "already": False}
+
+
+@router.delete("/hubs/stock/{serial}/claim")
+def release_hub(serial: str, authorization: str | None = Header(None)):
+    """Take a hub out of its site (resale, a swap under warranty): its key is revoked, its
+    children are forgotten, and its code can be claimed again."""
+    _require_provisioner(authorization)
+    serial = _check_id("device", serial)
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        row = _stock_row(cur, serial)
+        if not row["site"]:
+            raise HTTPException(status_code=404, detail=f"hub {serial} is not claimed")
+        cur.execute("UPDATE device_keys SET revoked_at=now() WHERE site=%s AND device=%s AND revoked_at IS NULL",
+                    (row["site"], serial))
+        cur.execute("DELETE FROM hub_children WHERE site=%s AND hub=%s", (row["site"], serial))
+        cur.execute("UPDATE hub_stock SET site=NULL, claimed_at=NULL, claimed_by=NULL, key_sent_at=NULL "
+                    "WHERE serial=%s", (serial,))
+    return {"hub": serial, "site": row["site"], "released": True, "connected_until_at_most_s": _ttl()}
+
+
+class CollectRequest(BaseModel):
+    serial: str
+    secret: str
+
+
+@router.post("/hub/claim")
+def collect_key(body: CollectRequest):
+    """The hub's own call while it has no key: 202 until it is claimed, then its hub key, once
+    per claim. Asking again is answered only while the key it was given has never been used (the
+    reply was lost on the way); after that, revoking the key really cuts the hub off, and a new
+    key takes a release and a fresh claim."""
+    serial = _check_id("device", body.serial)
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT secret_hash, site, key_sent_at FROM hub_stock WHERE serial=%s FOR UPDATE", (serial,))
+        row = cur.fetchone()
+        if not row or not hmac.compare_digest(row["secret_hash"], _hash(body.secret or "")):
+            raise HTTPException(status_code=401, detail="unknown hub or wrong factory secret")
+        if not row["site"]:
+            return Response(status_code=202, content=b'{"claimed": false}', media_type="application/json")
+        site = row["site"]
+        if row["key_sent_at"] is not None:
+            cur.execute("SELECT 1 FROM device_keys WHERE site=%s AND device=%s AND revoked_at IS NULL "
+                        "AND last_used_at IS NULL", (site, serial))
+            if not cur.fetchone():
+                raise HTTPException(status_code=409, detail="this hub has collected its key for this claim; "
+                                                            "release it and claim it again for a new one")
+        key = KEY_PREFIX + secrets.token_urlsafe(24)
+        cur.execute("UPDATE device_keys SET revoked_at=now() WHERE site=%s AND device=%s AND revoked_at IS NULL",
+                    (site, serial))
+        cur.execute("INSERT INTO device_keys (key_hash, site, device, label, issued_by, role) "
+                    "VALUES (%s, %s, %s, %s, %s, 'hub')", (_hash(key), site, serial, "claimed hub", "claim"))
+        cur.execute("UPDATE hub_stock SET key_sent_at=now() WHERE serial=%s", (serial,))
+    return {"claimed": True, "site": site, "device": serial, "role": "hub", "key": key}
