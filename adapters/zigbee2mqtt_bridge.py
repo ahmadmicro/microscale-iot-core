@@ -61,6 +61,8 @@ SENSOR_MAP: dict[str, tuple[str, Any]] = {
     "occupancy":       ("environment.occupancy", lambda v: 1 if v else 0),
     "contact":         ("environment.contact", lambda v: "closed" if v else "open"),
     "water_leak":      ("environment.leak", bool),
+    "co2":             ("environment.co2", float),               # ppm
+    "flow":            ("flow.volumetric", float),               # Z2M reports m³/h
     "battery":         ("device.battery", float),
 }
 
@@ -92,7 +94,11 @@ class Device:
         # Sensor metrics are not knowable from config — any Zigbee device may report any
         # of them. Learn them from what the device actually sends, so $meta describes the
         # device rather than the union of everything the bridge could theoretically map.
-        self.seen: set[str] = set()
+        self.seen: set[tuple[str, str]] = set()      # (channel, metric)
+        # Named endpoints (a Forge board's converter names each after its part): Z2M property
+        # -> (field, channel), and the channels whose switch is a relay. Learnt from exposes.
+        self.endpoint_fields: dict[str, tuple[str, str]] = dict(cfg.get("endpoint_fields") or {})
+        self.relay_channels: list[str] = list(cfg.get("relay_channels") or [])
         # behind a hub: the hub's id, and the device's IEEE address (descriptor via/address)
         self.via: str | None = cfg.get("via")
         self.ieee: str | None = cfg.get("ieee")
@@ -110,23 +116,36 @@ def _model_of(entry: dict[str, Any]) -> str:
     return re.sub(r"[^a-z0-9._-]+", "-", f"{vendor}.{model}".lower()).strip("-")
 
 
-def _flags_of(entry: dict[str, Any]) -> dict[str, bool]:
+def _flags_of(entry: dict[str, Any]) -> dict[str, Any]:
     """What a device can do, from its Z2M `exposes`: a switch is a relay, a light a light,
-    a power or energy reading means mains metering (never a battery cell's voltage)."""
-    flags = {"relay": False, "light": False, "power_metering": False}
+    a power or energy reading means mains metering (never a battery cell's voltage).
 
-    def walk(items: list) -> None:
+    An expose on a NAMED endpoint (a Forge board, whose converter names each endpoint after
+    its part: `temperature_dht22` on endpoint `dht22`) is a reading on that channel, and a
+    switch there a relay on that channel."""
+    flags: dict[str, Any] = {"relay": False, "light": False, "power_metering": False,
+                             "endpoint_fields": {}, "relay_channels": []}
+
+    def walk(items: list, inherited: str | None = None) -> None:
         for e in items or []:
             if not isinstance(e, dict):
                 continue
             t, prop = e.get("type"), e.get("property")
+            ep = e.get("endpoint") or inherited
             if t == "light":
                 flags["light"] = flags["relay"] = True
             elif t == "switch":
-                flags["relay"] = True
+                if ep:
+                    if ep not in flags["relay_channels"]:
+                        flags["relay_channels"].append(ep)
+                else:
+                    flags["relay"] = True
             if prop in ("power", "energy"):
                 flags["power_metering"] = True
-            walk(e.get("features") or [])
+            if ep and prop:
+                field = e.get("name") or (prop[: -len(ep) - 1] if prop.endswith("_" + ep) else prop)
+                flags["endpoint_fields"][prop] = (field, ep)
+            walk(e.get("features") or [], ep)
 
     walk((entry.get("definition") or {}).get("exposes") or [])
     return flags
@@ -223,8 +242,8 @@ class Zigbee2MqttBridge:
                          channel: str = "main") -> None:
         if metric in d.exclude:
             return
-        if metric in (m for m, _ in SENSOR_MAP.values()) and metric not in d.seen:
-            d.seen.add(metric)
+        if metric in (m for m, _ in SENSOR_MAP.values()) and (channel, metric) not in d.seen:
+            d.seen.add((channel, metric))
             for client in self._canonical_clients():   # $meta must stay truthful as we learn
                 client.publish(f"{self._base(d)}/$meta", json.dumps(self._descriptor(d)),
                                qos=1, retain=True)
@@ -239,7 +258,7 @@ class Zigbee2MqttBridge:
             client.publish(topic, payload, qos=1, retain=True)
 
     def _descriptor(self, d: Device) -> dict[str, Any]:
-        points = sorted(d.seen)
+        points = sorted(m for ch, m in d.seen if ch == "main")
         if d.power_metering:
             points += [m for m, _ in ELECTRICAL_MAP.values()]
         if d.relay:
@@ -260,6 +279,11 @@ class Zigbee2MqttBridge:
             "address": d.ieee if d.via else None,
             "channels": [{"id": "main", "points": points}],
         }
+        # named endpoints: one channel each (a Forge board's parts)
+        named = sorted({ch for ch, _ in d.seen if ch != "main"} | set(d.relay_channels))
+        for ch in named:
+            pts = sorted(m for c, m in d.seen if c == ch) + (["device.relay"] if ch in d.relay_channels else [])
+            desc["channels"].append({"id": ch, "points": [m for m in pts if m not in d.exclude]})
         return {k: v for k, v in desc.items() if v is not None}
 
     def _hub_descriptor(self) -> dict[str, Any]:
@@ -367,6 +391,8 @@ class Zigbee2MqttBridge:
                 ["light.brightness", "light.color_temp", "light.color"] if d.light else [])
             for metric in writable:
                 client.subscribe(f"{self._base(d)}/main/{metric}/cmd", qos=1)
+            for ch in d.relay_channels:
+                client.subscribe(f"{self._base(d)}/{ch}/device.relay/cmd", qos=1)
         if self._src is client:          # single-broker mode: this client reads Z2M too
             self._subscribe_source(client)
 
@@ -439,10 +465,21 @@ class Zigbee2MqttBridge:
                                       round(1_000_000 / doc["color_temp"]))
             # color is write-only in 0.1: Z2M reports xy/hs coordinates, and converting
             # them back to an rgb-hex reading isn't worth the code until a dashboard needs it
+        for prop, (field, ch) in d.endpoint_fields.items():
+            v = doc.get(prop)
+            if v is None:
+                continue
+            if field == "illuminance" and isinstance(v, (int, float)):
+                field = "illuminance_lux"      # a named endpoint's illuminance is lux
+            if field in SENSOR_MAP:
+                metric, conv = SENSOR_MAP[field]
+                self._publish_reading(d, metric, conv(v), channel=ch)
+            elif field == "state" and ch in d.relay_channels and isinstance(v, str):
+                self._publish_reading(d, "device.relay", "on" if v.upper() == "ON" else "off", channel=ch)
 
     def _handle_cmd(self, parts: list[str], payload: str) -> None:
         # ms/<site>/<device>/<channel>/<metric>/cmd
-        device_id, metric = parts[2], parts[4]
+        device_id, channel, metric = parts[2], parts[3], parts[4]
         with self._lock:
             d = self._by_id.get(device_id)
         if d is None:
@@ -452,9 +489,14 @@ class Zigbee2MqttBridge:
         except json.JSONDecodeError:
             value = payload.strip()
         try:
-            if metric == "device.relay" and d.relay:
+            if metric == "device.relay" and channel in d.relay_channels:
                 on = value in ("on", "ON", 1, True, "1")
-                doc: dict[str, Any] = {"state": "ON" if on else "OFF"}
+                doc: dict[str, Any] = {f"state_{channel}": "ON" if on else "OFF"}
+            elif channel != "main":
+                return
+            elif metric == "device.relay" and d.relay:
+                on = value in ("on", "ON", 1, True, "1")
+                doc = {"state": "ON" if on else "OFF"}
             elif metric == "light.brightness" and d.light:
                 doc = {"brightness": max(0, min(254, round(float(value) * 254 / 100)))}
             elif metric == "light.color_temp" and d.light:

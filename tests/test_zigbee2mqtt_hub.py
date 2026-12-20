@@ -178,6 +178,65 @@ def test_a_device_that_joins_later_is_registered_without_a_restart(rig):
     assert wait_for(lambda: (obs.env(f"ms/{site}/hub-01/main/hub.children") or {}).get("v") == 3)
 
 
+def _forge_board() -> dict:
+    """A Forge Zigbee board as Zigbee2MQTT lists it once the generated converter
+    (Forge src/lib/render/zigbee-converter.ts) is loaded: each endpoint named after its part."""
+    def num(name, ep):
+        return {"type": "numeric", "name": name, "property": f"{name}_{ep}", "endpoint": ep}
+
+    def relay(ep):
+        return {"type": "switch", "endpoint": ep, "features": [
+            {"type": "binary", "name": "state", "property": f"state_{ep}", "endpoint": ep}]}
+    return {"ieee_address": "0x404ccafffe11aa22", "type": "Router", "friendly_name": "greenhouse",
+            "interview_completed": True,
+            "definition": {"vendor": "Microscale", "model": "forge-greenhouse", "exposes": [
+                num("temperature", "dht22"), num("humidity", "dht22"),
+                num("pressure", "bme280_pressure"), relay("relay_4ch_1"), relay("relay_4ch_2"),
+                num("soil_moisture", "soil"),
+                {"type": "binary", "name": "contact", "property": "contact"},
+                {"type": "binary", "name": "occupancy", "property": "occupancy_pir", "endpoint": "pir"},
+                {"type": "enum", "name": "identify", "property": "identify"}]}}
+
+
+def test_a_forge_board_publishes_each_part_on_its_own_channel(rig):
+    b, site, obs, base, fake = rig["bridge"], rig["site"], rig["obs"], rig["base"], rig["fake"]
+    fake.publish(f"{base}/bridge/devices", json.dumps(_devices(base) + [_forge_board()]), qos=1, retain=True)
+    _settled(b, {"zb-11aa22"})
+    fake.publish(f"{base}/greenhouse", json.dumps({
+        "temperature_dht22": 29.5, "humidity_dht22": 71, "pressure_bme280_pressure": 1008.2,
+        "state_relay_4ch_1": "ON", "state_relay_4ch_2": "OFF", "soil_moisture_soil": 412,
+        "contact": False, "occupancy_pir": True}), qos=1)
+    t = f"ms/{site}/zb-11aa22"
+    assert wait_for(lambda: obs.env(f"{t}/dht22/environment.temperature"))
+    assert obs.env(f"{t}/dht22/environment.temperature")["v"] == 29.5
+    assert obs.env(f"{t}/dht22/environment.humidity")["v"] == 71
+    assert obs.env(f"{t}/bme280_pressure/environment.pressure")["v"] == 1008.2
+    assert obs.env(f"{t}/relay_4ch_1/device.relay")["v"] == "on"
+    assert obs.env(f"{t}/relay_4ch_2/device.relay")["v"] == "off"
+    assert obs.env(f"{t}/pir/environment.occupancy")["v"] == 1
+    assert obs.env(f"{t}/main/environment.contact")["v"] == "open"
+    assert obs.env(f"{t}/main/environment.temperature") is None      # not on main
+    # a labelled analog reading has no canonical metric yet: withheld, not guessed
+    assert not [k for k in obs.seen if k.startswith(f"{t}/soil/")]
+
+    assert wait_for(lambda: {c["id"] for c in json.loads(obs.seen[f"{t}/$meta"])["channels"]}
+                    >= {"main", "dht22", "relay_4ch_1", "relay_4ch_2", "pir"})
+    chans = {c["id"]: c["points"] for c in json.loads(obs.seen[f"{t}/$meta"])["channels"]}
+    assert chans["relay_4ch_2"] == ["device.relay"]
+    assert set(chans["dht22"]) == {"environment.temperature", "environment.humidity"}
+
+    # a write to one relay channel reaches that endpoint only
+    got = []
+    fake.message_callback_add(f"{base}/greenhouse/set", lambda c, u, m: got.append(json.loads(m.payload)))
+    fake.subscribe(f"{base}/greenhouse/set", qos=1)
+    time.sleep(0.3)
+    obs.publish(f"{t}/relay_4ch_2/device.relay/cmd", json.dumps("on"), qos=1)
+    assert wait_for(lambda: {"state_relay_4ch_2": "ON"} in got)
+    obs.publish(f"{t}/main/device.relay/cmd", json.dumps("on"), qos=1)   # the board has no main relay
+    time.sleep(0.5)
+    assert got == [{"state_relay_4ch_2": "ON"}]
+
+
 def test_another_hubs_device_is_refused_once_and_left_alone(client, broker, observer, tmp_path):  # noqa: F811
     site = f"forge-{uuid.uuid4().hex[:6]}"
     keys = {}
