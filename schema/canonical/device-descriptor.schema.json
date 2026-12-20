@@ -44,6 +44,19 @@
       "type": "string",
       "description": "v1.1, optional. Which bus in the site model this device sits on, e.g. \"essential\"."
     },
+    "via": {
+      "type": "string",
+      "description": "v1.3, optional. The hub this device reaches the site through (that hub's device_id): a Zigbee sensor, a Thread plug, a LoRa gauge behind a hub. Absent on a device that holds its own key."
+    },
+    "radio": {
+      "type": "string",
+      "enum": ["zigbee", "thread", "lora", "ble", "ha"],
+      "description": "v1.3, optional, with via. The radio between the device and its hub (the provisioning API's radios; ha = a Home Assistant entity)."
+    },
+    "address": {
+      "type": "string",
+      "description": "v1.3, optional, with via. The device's radio address: IEEE (Zigbee), EUI-64 (Thread), DevEUI (LoRaWAN), or a Home Assistant entity id."
+    },
     "channels": {
       "type": "array",
       "description": "A device may expose several channels (e.g. circuits on a multi-channel meter). Each lists the canonical metric keys it publishes.",

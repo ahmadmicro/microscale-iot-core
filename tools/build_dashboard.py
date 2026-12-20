@@ -9,6 +9,8 @@ Author-time validation (against the FROZEN v1.0 registry — errors fail the bui
     ms/<site>/<device>/<channel>/<metric>[/cmd] and match the spec's site
   - every metric exists in metrics.yaml; write targets must be writable metrics
   - chart cards name a registry metric and an explicit device
+  - pair cards ("Add a device", docs/radios.md §3) name only their `hub`; the build fills in
+    the hub.permit_join reading and write topics and the $meta watch that lists what joined
 
 A theme file scopes branding per client: {name, brand, logo, mode} — merged into
 spec.theme (+ title), and stamped into the emitted manifest.webmanifest.
@@ -32,7 +34,7 @@ _spec = importlib.util.spec_from_file_location(
 schema = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(schema)
 
-CARD_TYPES = {"metric", "gauge", "source-split", "switch", "chart"}
+CARD_TYPES = {"metric", "gauge", "source-split", "switch", "chart", "pair"}
 
 
 def check_topic(topic: str, site: str, *, cmd: bool = False) -> str | None:
@@ -49,6 +51,19 @@ def check_topic(topic: str, site: str, *, cmd: bool = False) -> str | None:
         if not schema.is_writable(parts[4]):
             return f"metric {parts[4]!r} is not writable in the registry"
     return None
+
+
+def expand(spec: dict) -> None:
+    """Fill in what a card's short form implies (a pair card's topics, from its hub)."""
+    site = spec.get("site")
+    for page in spec.get("pages", []):
+        for card in page.get("cards", []):
+            if card.get("type") == "pair" and card.get("hub") and site:
+                base = f"ms/{site}/{card['hub']}/main/hub.permit_join"
+                card.setdefault("bind", base)
+                card.setdefault("write", base + "/cmd")
+                card.setdefault("watch", f"ms/{site}/+/$meta")
+                card.setdefault("seconds", 120)
 
 
 def validate(spec: dict) -> list[str]:
@@ -70,6 +85,12 @@ def validate(spec: dict) -> list[str]:
                 if not card.get("device"):
                     errors.append(f"{where}: chart cards need an explicit `device`")
                 continue
+            if ctype == "pair":
+                if not card.get("hub"):
+                    errors.append(f"{where}: pair cards name the `hub` they open joining on")
+                    continue
+                if not 1 <= int(card.get("seconds", 120)) <= 254:
+                    errors.append(f"{where}: seconds must be 1-254 (Zigbee's limit)")
             bind = card.get("bind")
             if not bind:
                 errors.append(f"{where}: missing `bind`")
@@ -105,6 +126,7 @@ def build(src: Path, theme_path: Path | None, out_dir: Path) -> Path:
     spec = yaml.safe_load(src.read_text())
     if theme_path is not None:
         apply_theme(spec, yaml.safe_load(theme_path.read_text()))
+    expand(spec)
     errors = validate(spec)
     if errors:
         raise SystemExit("dashboard spec INVALID:\n  - " + "\n  - ".join(errors))

@@ -121,6 +121,18 @@ exactly right.
 (`zigbee2mqtt/bridge/request/permit_join`), shows what joined, and asks which canonical
 device it is. Joining closes again after.
 
+**Built 20 Dec 2026 (step 5, first half).** `adapters/zigbee2mqtt_bridge.py` hub mode: one hub key
+(`sdk/iotcore/hub.py` trades it for a token, renews at 80 % of its life, registers children),
+devices read from `zigbee2mqtt/bridge/devices` and registered as `zb-<last 6 hex>` (config rows
+are optional overrides by `ieee:` or `name:`), one reconnect per batch with the token that covers
+them; a device another hub holds is refused once and left alone. The hub publishes `$meta` (role
+gateway), `$online` (with a will), `hub.children` and `hub.permit_join` (seconds left, writable).
+Child descriptors carry `via`, `radio`, `address` (schema v1.3). Dashboard: a `pair` card ("Add
+a device") names its hub; it opens joining, counts down, and lists the hub's devices and what
+joined. Tests: `tests/test_zigbee2mqtt_hub.py` against the real provisioning API, a broker and
+a fake Z2M. Still to do: the per-design Microscale converter (multi-endpoint Forge boards),
+naming a joined device, the bench check with a ZB-GW04 and a C6 board, deploying hub keys.
+
 **Forge.** ESP32-C6-MINI-1 and ESP32-H2-MINI-1 parts and core blocks;
 `create_firmware_sketch` gets `radio: zigbee` (role picked from the power source: battery → end
 device, mains → router); parts map to endpoint types the way the starter-code pin resolver maps

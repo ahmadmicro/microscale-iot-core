@@ -66,7 +66,7 @@ V1_0_WRITABLE = {"device.relay", "light.brightness", "light.color_temp", "light.
 # ---- registry sanity ----
 
 def test_registry_loads_and_is_wellformed():
-    assert schema.SCHEMA_VERSION == "1.2"
+    assert schema.SCHEMA_VERSION == "1.3"
     for metric in schema._METRICS:
         assert schema.canonical_unit(metric), metric
         assert schema.kind(metric) in ("gauge", "counter", "state"), metric
@@ -88,6 +88,7 @@ def test_v1_1_is_purely_additive():
     assert {schema.category(m) for m in added} <= {
         "battery", "pv", "inverter", "grid", "genset",
         "security",                                    # v1.2
+        "hub",                                         # v1.3
     }
 
 
@@ -127,6 +128,7 @@ def test_writable_metrics_are_the_control_plane():
         "battery.soc_floor", "battery.charge_current_limit",
         "inverter.grid_charge", "inverter.output_priority", "inverter.charge_priority",
         "grid.import_limit", "genset.command",
+        "hub.permit_join",                              # v1.3: "Add a device"
     }
 
 

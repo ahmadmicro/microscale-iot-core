@@ -13,11 +13,30 @@ rows — no per-device code.
 Relay writes (`.../device.relay/cmd`) are forwarded as `zigbee2mqtt/<name>/set {"state": ...}`;
 the confirmed state comes back in the device's next Z2M publish (never echoed optimistically).
 Enable `availability` in Zigbee2MQTT so `$online` tracks battery devices dropping off.
+
+HUB MODE (docs/radios.md §3): with a `hub:` block the bridge logs in with ONE hub key instead of
+an edge token, and needs no row per device. It reads Zigbee2MQTT's own device list
+(`zigbee2mqtt/bridge/devices`), registers every paired device with the provisioning API as a
+child of the hub (`zb-<last 6 hex of its IEEE address>`), and reconnects once with the token
+that covers them; the hub itself is a device too (`hub.children`, `hub.permit_join`, role
+gateway). Writing seconds to `ms/<site>/<hub>/main/hub.permit_join/cmd` opens joining ("Add a
+device"); 0 closes it. Rows under `devices:` are optional then: overrides matched by `ieee:` or
+`name:` (a nicer id, the energy `source`, `exclude`).
+
+    hub:
+      api: https://iot.example.com/api
+      key_file: /etc/microscale/hub.key       # or key: ..., or the HUB_KEY environment variable
+    broker:   { url: wss://iot.example.com/mqtt }   # canonical side: logs in with the hub token
+    source_broker: { host: localhost, port: 1883 }  # Zigbee2MQTT's own broker
 """
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +48,7 @@ import yaml  # noqa: E402
 
 from iotcore import schema  # noqa: E402
 from iotcore.broker import connect_kwargs, make_client  # noqa: E402
+from iotcore.hub import HubSession  # noqa: E402
 
 DEFAULT_CONFIG = Path(__file__).with_name("zigbee2mqtt_bridge.yaml")
 
@@ -73,19 +93,77 @@ class Device:
         # of them. Learn them from what the device actually sends, so $meta describes the
         # device rather than the union of everything the bridge could theoretically map.
         self.seen: set[str] = set()
+        # behind a hub: the hub's id, and the device's IEEE address (descriptor via/address)
+        self.via: str | None = cfg.get("via")
+        self.ieee: str | None = cfg.get("ieee")
+
+
+def child_id(ieee: str) -> str:
+    """The provisioning API's default id for a Zigbee child (historian/provision.child_id)."""
+    return "zb-" + re.sub(r"[^0-9a-f]", "", ieee.lower().removeprefix("0x"))[-6:]
+
+
+def _model_of(entry: dict[str, Any]) -> str:
+    d = entry.get("definition") or {}
+    vendor = str(d.get("vendor") or entry.get("manufacturer") or "zigbee")
+    model = str(d.get("model") or entry.get("model_id") or "generic")
+    return re.sub(r"[^a-z0-9._-]+", "-", f"{vendor}.{model}".lower()).strip("-")
+
+
+def _flags_of(entry: dict[str, Any]) -> dict[str, bool]:
+    """What a device can do, from its Z2M `exposes`: a switch is a relay, a light a light,
+    a power or energy reading means mains metering (never a battery cell's voltage)."""
+    flags = {"relay": False, "light": False, "power_metering": False}
+
+    def walk(items: list) -> None:
+        for e in items or []:
+            if not isinstance(e, dict):
+                continue
+            t, prop = e.get("type"), e.get("property")
+            if t == "light":
+                flags["light"] = flags["relay"] = True
+            elif t == "switch":
+                flags["relay"] = True
+            if prop in ("power", "energy"):
+                flags["power_metering"] = True
+            walk(e.get("features") or [])
+
+    walk((entry.get("definition") or {}).get("exposes") or [])
+    return flags
 
 
 class Zigbee2MqttBridge:
-    def __init__(self, config_path: Path):
+    def __init__(self, config_path: Path, *, http=None):  # noqa: ANN001 — http: tests only
         cfg = yaml.safe_load(config_path.read_text())
-        self.site: str = cfg["site"]
         self.host: str = cfg.get("broker", {}).get("host", "localhost")
         self.port: int = int(cfg.get("broker", {}).get("port", 1883))
         self.z2m_base: str = cfg.get("z2m_base", "zigbee2mqtt")
-        self.devices = [Device(did, dcfg) for did, dcfg in cfg["devices"].items()]
-        self._by_name = {d.name: d for d in self.devices}
-        self._by_id = {d.device_id: d for d in self.devices}
+        self._lock = threading.RLock()
         self._seq: dict[tuple[str, str, str], int] = {}
+        hub = cfg.get("hub")
+        self.hub: HubSession | None = None
+        if hub:
+            key = hub.get("key") or os.environ.get("HUB_KEY") or (
+                Path(hub["key_file"]).read_text() if hub.get("key_file") else "")
+            if not key.strip():
+                raise SystemExit("hub mode needs a hub key: hub.key, hub.key_file or HUB_KEY")
+            self.hub = HubSession(hub["api"], key, http=http)
+            self.hub.login()        # the site and the hub's id come from its key
+            if cfg.get("site") and cfg["site"] != self.hub.site:
+                raise SystemExit(f"config says site {cfg['site']!r}, the hub key is for {self.hub.site!r}")
+            self.site: str = self.hub.site
+            self.hub_id: str = self.hub.hub
+            # rows are overrides now, found by IEEE address or Z2M friendly name
+            self._overrides = {did: dcfg for did, dcfg in (cfg.get("devices") or {}).items()}
+            self.devices: list[Device] = []
+            self._z2m: dict[str, dict] = {}         # ieee -> latest bridge/devices entry
+            self._pending: dict[str, dict] = {}     # ieee -> entry waiting for registration
+            self._permit_left = 0
+        else:
+            self.site = cfg["site"]
+            self.hub_id = ""
+            self.devices = [Device(did, dcfg) for did, dcfg in cfg["devices"].items()]
+        self._index()
         # `broker` is where CANONICAL envelopes go (a cloud broker, typically). Zigbee2MQTT
         # publishes its vendor topics on the gateway's own broker, usually a different one:
         # an edge token has no business publishing raw zigbee2mqtt/# to the cloud, and the
@@ -94,9 +172,16 @@ class Zigbee2MqttBridge:
         broker = cfg.get("broker", {})
         self._broker = connect_kwargs(broker.get("url"), self.host, self.port)
         self.host, self.port = self._broker.host, self._broker.port
-        self._client = make_client(f"{self.site}.z2m-bridge", self._broker,
-                                   username=broker.get("username"),
-                                   password=broker.get("password"))
+        if self.hub:
+            # the hub logs in as itself: its token is the password, and goes on the will
+            self._client = make_client(f"{self.site}.{self.hub_id}", self._broker,
+                                       username=self.hub.username, password=self.hub.token)
+            self._client.will_set(f"ms/{self.site}/{self.hub_id}/$online", "false", qos=1, retain=True)
+            self.hub.token_changed()    # this token is the one we connect with
+        else:
+            self._client = make_client(f"{self.site}.z2m-bridge", self._broker,
+                                       username=broker.get("username"),
+                                       password=broker.get("password"))
         self._client.on_connect = self._on_connect
         self._client.on_message = self._on_message
 
@@ -124,6 +209,11 @@ class Zigbee2MqttBridge:
         else:
             self._src_broker = self._broker
             self._src = self._client
+
+    def _index(self) -> None:
+        with self._lock:
+            self._by_name = {d.name: d for d in self.devices}
+            self._by_id = {d.device_id: d for d in self.devices}
 
     # ---- canonical side ----
     def _base(self, d: Device) -> str:
@@ -165,15 +255,75 @@ class Zigbee2MqttBridge:
             "adapter": "zigbee2mqtt_bridge@0.1",
             "source": d.source,
             "online": True,
+            "via": d.via,
+            "radio": "zigbee" if d.via else None,
+            "address": d.ieee if d.via else None,
             "channels": [{"id": "main", "points": points}],
         }
         return {k: v for k, v in desc.items() if v is not None}
+
+    def _hub_descriptor(self) -> dict[str, Any]:
+        return {
+            "schema_version": schema.SCHEMA_VERSION,
+            "device_id": self.hub_id,
+            "site": self.site,
+            "model": "microscale.hub.zigbee2mqtt",
+            "adapter": "zigbee2mqtt_bridge@0.2",
+            "role": "gateway",
+            "online": True,
+            "channels": [{"id": "main", "points": ["hub.children", "hub.permit_join"]}],
+        }
+
+    def _publish_hub(self, metric: str, value: Any) -> None:
+        key = (self.hub_id, "main", metric)
+        self._seq[key] = self._seq.get(key, 0) + 1
+        env = schema.build_envelope(metric, value, seq=self._seq[key])
+        for client in self._canonical_clients():
+            client.publish(f"ms/{self.site}/{self.hub_id}/main/{metric}", json.dumps(env),
+                           qos=1, retain=True)
 
     def _canonical_clients(self):
         return [self._client, *(c for c, _ in self._extra)]
 
     # ---- lifecycle ----
     def run(self) -> None:
+        if self.hub:
+            self.start()
+            while True:
+                self.tick()
+                time.sleep(1.0)
+        self._connect_all()
+        self._client.loop_forever()
+
+    def start(self) -> None:
+        """Hub mode: connect everything and run the network loops in threads; call tick()."""
+        self._connect_all()
+        self._client.loop_start()
+
+    def tick(self) -> None:
+        """Hub mode, every second or so: renew the token, register devices Z2M has paired,
+        and reconnect when either minted a new token."""
+        assert self.hub is not None
+        self.hub.renew()
+        with self._lock:
+            pending = list(self._pending.values())
+            self._pending.clear()
+        for entry in pending:
+            self._register(entry)
+        if self.hub.token_changed():
+            # the broker reads the new children from the token, so reconnect with it — with the
+            # network thread stopped: paho's reconnect() is not safe alongside its own loop, which
+            # then reconnected a second time and dropped the subscriptions just made
+            self._client.loop_stop()
+            self._client.username_pw_set(self.hub.username, self.hub.token)
+            try:
+                self._client.reconnect()
+            except OSError as e:
+                print(f"hub: reconnect failed ({e}); the network loop keeps trying")
+            self._client.loop_start()
+        self._sync_known()
+
+    def _connect_all(self) -> None:
         for client, broker in self._extra:
             client.connect(broker.host, broker.port, keepalive=30)
             client.loop_start()
@@ -181,13 +331,19 @@ class Zigbee2MqttBridge:
             self._src.connect(self._src_broker.host, self._src_broker.port, keepalive=30)
             self._src.loop_start()
         self._client.connect(self.host, self.port, keepalive=30)
-        print(f"zigbee2mqtt bridge: site={self.site} devices={[d.device_id for d in self.devices]} "
+        print(f"zigbee2mqtt bridge: site={self.site} "
+              f"{'hub=' + self.hub_id + ' ' if self.hub else ''}"
+              f"devices={[d.device_id for d in self.devices]} "
               f"source={self._src_broker.host}:{self._src_broker.port} "
               f"canonical={self.host}:{self.port}")
-        self._client.loop_forever()
 
     def _subscribe_source(self, client) -> None:  # noqa: ANN001
-        for d in self.devices:
+        if self.hub:
+            for t in ("bridge/devices", "bridge/info"):
+                client.subscribe(f"{self.z2m_base}/{t}", qos=1)
+        with self._lock:
+            devices = list(self.devices)
+        for d in devices:
             # exact subscriptions (not a wildcard) so our own /set writes don't loop back
             client.subscribe(f"{self.z2m_base}/{d.name}", qos=1)
             client.subscribe(f"{self.z2m_base}/{d.name}/availability", qos=1)
@@ -196,7 +352,15 @@ class Zigbee2MqttBridge:
         self._subscribe_source(client)
 
     def _on_connect(self, client, userdata, flags, rc):  # noqa: ANN001
-        for d in self.devices:
+        if self.hub and client is self._client:
+            client.publish(f"ms/{self.site}/{self.hub_id}/$meta",
+                           json.dumps(self._hub_descriptor()), qos=1, retain=True)
+            client.publish(f"ms/{self.site}/{self.hub_id}/$online", "true", qos=1, retain=True)
+            client.subscribe(f"ms/{self.site}/{self.hub_id}/main/hub.permit_join/cmd", qos=1)
+            self._publish_hub("hub.children", len(self.hub.children))
+        with self._lock:
+            devices = list(self.devices)
+        for d in devices:
             client.publish(f"{self._base(d)}/$meta", json.dumps(self._descriptor(d)),
                            qos=1, retain=True)
             writable = (["device.relay"] if d.relay else []) + (
@@ -210,15 +374,27 @@ class Zigbee2MqttBridge:
     def _on_message(self, client, userdata, msg):  # noqa: ANN001
         payload = msg.payload.decode(errors="replace")
         if msg.topic.startswith("ms/") and msg.topic.endswith("/cmd"):
-            self._handle_cmd(msg.topic.split("/"), payload)
+            parts = msg.topic.split("/")
+            if self.hub and parts[2] == self.hub_id:
+                self._handle_hub_cmd(parts[4], payload)
+            else:
+                self._handle_cmd(parts, payload)
             return
         rel = msg.topic[len(self.z2m_base) + 1:]
+        if self.hub and rel == "bridge/devices":
+            self._handle_device_list(payload)
+            return
+        if self.hub and rel == "bridge/info":
+            self._handle_info(payload)
+            return
+        with self._lock:
+            by_name = self._by_name
         if rel.endswith("/availability"):
-            d = self._by_name.get(rel[: -len("/availability")])
+            d = by_name.get(rel[: -len("/availability")])
             if d is not None:
                 self._handle_availability(d, payload)
         else:
-            d = self._by_name.get(rel)
+            d = by_name.get(rel)
             if d is not None:
                 self._handle_state(d, payload)
 
@@ -267,7 +443,8 @@ class Zigbee2MqttBridge:
     def _handle_cmd(self, parts: list[str], payload: str) -> None:
         # ms/<site>/<device>/<channel>/<metric>/cmd
         device_id, metric = parts[2], parts[4]
-        d = self._by_id.get(device_id)
+        with self._lock:
+            d = self._by_id.get(device_id)
         if d is None:
             return
         try:
@@ -290,6 +467,115 @@ class Zigbee2MqttBridge:
             return
         # writes go to the broker Zigbee2MQTT is actually listening on
         self._src.publish(f"{self.z2m_base}/{d.name}/set", json.dumps(doc), qos=1)
+
+    # ---- hub mode: devices from Z2M, registered with the API ----
+    def _override_for(self, entry: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+        ieee, name = entry.get("ieee_address"), entry.get("friendly_name")
+        for did, row in self._overrides.items():
+            if (row.get("ieee") and str(row["ieee"]).lower() == str(ieee).lower()) or \
+               (row.get("name") and row["name"] == name):
+                return did, row
+        return None, {}
+
+    def _handle_device_list(self, payload: str) -> None:
+        try:
+            entries = json.loads(payload)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(entries, list):
+            return
+        with self._lock:
+            self._z2m = {}
+            for e in entries:
+                if not isinstance(e, dict) or e.get("type") == "Coordinator" or not e.get("ieee_address"):
+                    continue
+                if e.get("disabled") or e.get("interview_completed") is False:
+                    continue        # half-paired: wait for Z2M's next list
+                self._z2m[e["ieee_address"]] = e
+                did, _ = self._override_for(e)
+                if not self.hub.covers(did or child_id(e["ieee_address"])) and \
+                        e["ieee_address"] not in self.hub.refused:
+                    self._pending[e["ieee_address"]] = e
+
+    def _register(self, entry: dict[str, Any]) -> None:
+        did, row = self._override_for(entry)
+        try:
+            self.hub.register("zigbee", entry["ieee_address"], child=did, model=row.get("model") or _model_of(entry),
+                              name=entry.get("friendly_name"))
+        except Exception as e:  # noqa: BLE001 — the API down: try again on the next list
+            print(f"hub: could not register {entry.get('friendly_name')}: {e}")
+
+    def _sync_known(self) -> None:
+        """Every device Z2M lists and the hub's token covers becomes a Device (once); a renamed
+        device follows its new friendly name."""
+        added: list[Device] = []
+        with self._lock:
+            have = {d.ieee: d for d in self.devices}
+            for ieee, e in self._z2m.items():
+                did, row = self._override_for(e)
+                did = did or child_id(ieee)
+                if not self.hub.covers(did):
+                    continue
+                d = have.get(ieee)
+                if d is not None:
+                    d.name = e.get("friendly_name") or d.name
+                    continue
+                cfg = {**_flags_of(e), "model": _model_of(e), **row,
+                       "name": e.get("friendly_name") or ieee, "via": self.hub_id, "ieee": ieee}
+                d = Device(did, cfg)
+                self.devices.append(d)
+                added.append(d)
+            if added:
+                self._index()
+        if added:
+            for client in self._canonical_clients():
+                self._on_connect(client, None, None, 0)     # $meta + cmd subscriptions
+            if self._src is not self._client:
+                self._subscribe_source(self._src)
+            self._publish_hub("hub.children", len(self.hub.children))
+
+    def _handle_hub_cmd(self, metric: str, payload: str) -> None:
+        if metric != "hub.permit_join":
+            return
+        try:
+            value = json.loads(payload)
+        except json.JSONDecodeError:
+            value = payload.strip()
+        if isinstance(value, dict):
+            value = value.get("v")
+        if value in (True, "on", "ON"):
+            seconds = 120
+        elif value in (False, None, "off", "OFF"):
+            seconds = 0
+        else:
+            try:
+                seconds = max(0, min(254, int(float(value))))
+            except (TypeError, ValueError):
+                return
+        # Zigbee2MQTT 2.x takes {"time": s}; 1.x needed "value" too and ignores nothing else
+        self._src.publish(f"{self.z2m_base}/bridge/request/permit_join",
+                          json.dumps({"time": seconds, "value": seconds > 0}), qos=1)
+
+    def _handle_info(self, payload: str) -> None:
+        try:
+            info = json.loads(payload)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(info, dict) or "permit_join" not in info:
+            return
+        left = 0
+        if info["permit_join"]:
+            end = info.get("permit_join_end")               # 2.x: epoch ms
+            if isinstance(end, (int, float)):
+                left = max(0, round(end / 1000 - time.time()))
+            elif isinstance(info.get("permit_join_timeout"), (int, float)):   # 1.x: seconds
+                left = int(info["permit_join_timeout"])
+            else:
+                left = 254
+        left = min(254, left)
+        if left != self._permit_left or left:
+            self._permit_left = left
+            self._publish_hub("hub.permit_join", left)
 
 
 def main() -> None:

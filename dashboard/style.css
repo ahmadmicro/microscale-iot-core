@@ -64,3 +64,11 @@ main#grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px
 .chart-line { stroke: var(--brand); }
 .chart-band { fill: color-mix(in srgb, var(--brand) 15%, transparent); }
 .toggle.readonly { cursor: not-allowed; opacity: .5; }
+
+/* "Add a device" (pair card) */
+.pair-btn { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--brand); background: var(--brand);
+  color: #fff; font: inherit; cursor: pointer; }
+.pair-btn.pending { opacity: .6; }
+.pair-btn:disabled { opacity: .4; cursor: default; }
+.card.pairing { outline: 2px solid var(--brand); }
+.card .joined { margin-top: 6px; }

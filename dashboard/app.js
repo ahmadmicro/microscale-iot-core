@@ -10,6 +10,7 @@
   var spec, client, role;
   var cards = [];                 // {def, el, update(env), dispose?()}
   var byTopic = {};               // topic -> [cards]
+  var watchers = [];              // {pattern, card}: cards that watch a `+` topic (card.watch)
   var history = {};               // topic -> [values] for sparklines
   var alertState = {};            // card title -> currently alerting?
 
@@ -141,6 +142,67 @@
     }};
   }
 
+  // ---- "Add a device": open joining on a radio hub (docs/radios.md §3) ----
+  // Binds the hub's hub.permit_join (seconds of joining left), writes the seconds to open it
+  // and 0 to close it, and watches every device descriptor in the site to show which devices
+  // reach the site through this hub and which joined while it was open.
+  function makePair(def) {
+    var el = card(def.title || "Add a device");
+    var status = add(el, "div", "sub", "Pairs a new device with this hub.");
+    var row = add(el, "div", "switch");
+    var count = add(row, "span", "sub", "");
+    var btn = add(row, "button", "pair-btn", "Add a device");
+    var joinedEl = add(el, "div", "sub joined", "");
+    var left = 0, at = 0, openedAt = 0, before = null;
+    var onHub = {}, joined = [];
+    if (!canWrite(def)) { btn.disabled = true; btn.classList.add("readonly"); }
+
+    function remaining() { return Math.max(0, left - Math.floor((Date.now() - at) / 1000)); }
+    function mmss(s) { return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
+    function paint() {
+      var s = remaining();
+      var n = Object.keys(onHub).length;
+      count.textContent = n + (n === 1 ? " device" : " devices") + " on this hub";
+      if (s > 0) {
+        status.textContent = "Pairing is on, " + mmss(s) + " left. Switch the new device on, " +
+          "or hold its pairing button until its light blinks.";
+        btn.textContent = "Stop";
+        el.classList.add("pairing");
+      } else {
+        status.textContent = "Pairs a new device with this hub.";
+        btn.textContent = "Add a device";
+        el.classList.remove("pairing");
+      }
+      joinedEl.textContent = joined.length ? "Joined: " + joined.join(", ") : "";
+    }
+    btn.addEventListener("click", function () {
+      if (!client || !canWrite(def)) return;
+      var open = remaining() > 0;
+      if (!open) { before = Object.assign({}, onHub); openedAt = Date.now(); joined = []; }
+      client.publish(def.write, JSON.stringify(open ? 0 : (def.seconds || 120)), { qos: 1 });
+      btn.classList.add("pending");
+      setTimeout(function () { btn.classList.remove("pending"); }, 3000);
+    });
+    var timer = setInterval(paint, 1000);
+    paint();
+    return { def: def, el: el,
+      update: function (env) {
+        left = Math.round(+env.v) || 0; at = Date.now();
+        btn.classList.remove("pending");
+        paint();
+      },
+      meta: function (desc) {
+        if (!desc || desc.via !== def.hub || !desc.device_id) return;
+        var isNew = !onHub[desc.device_id];
+        onHub[desc.device_id] = desc;
+        if (isNew && before && openedAt && !before[desc.device_id]) {
+          joined.push(desc.device_id + (desc.model ? " (" + desc.model + ")" : ""));
+        }
+        paint();
+      },
+      dispose: function () { clearInterval(timer); } };
+  }
+
   // ---- history chart (historian read API) ----
   function makeChart(def) {
     var el = card(def.title); el.classList.add("wide");
@@ -195,7 +257,17 @@
   }
 
   var FACTORY = { metric: makeMetric, gauge: makeGauge, "source-split": makeSourceSplit,
-                  switch: makeSwitch, chart: makeChart };
+                  switch: makeSwitch, chart: makeChart, pair: makePair };
+
+  // MQTT topic filter match, for card.watch ('+' one level, '#' the rest)
+  function matches(pattern, topic) {
+    var p = pattern.split("/"), t = topic.split("/");
+    for (var i = 0; i < p.length; i++) {
+      if (p[i] === "#") return true;
+      if (i >= t.length || (p[i] !== "+" && p[i] !== t[i])) return false;
+    }
+    return p.length === t.length;
+  }
 
   // ---- dom helpers ----
   function card(title) {
@@ -221,11 +293,12 @@
   function renderPage(idx) {
     var grid = document.getElementById("grid"); grid.innerHTML = "";
     cards.forEach(function (c) { if (c.dispose) c.dispose(); });
-    cards = []; byTopic = {};
+    cards = []; byTopic = {}; watchers = [];
     spec.pages[idx].cards.filter(visibleTo).forEach(function (def) {
       var f = FACTORY[def.type]; if (!f) return;
       var c = f(def); grid.appendChild(c.el); cards.push(c);
       if (def.bind) (byTopic[def.bind] = byTopic[def.bind] || []).push(c);
+      if (def.watch && c.meta) watchers.push({ pattern: def.watch, card: c });
     });
     if (client && client.connected) subscribeAll();
     document.querySelectorAll("#tabs button").forEach(function (b, i) {
@@ -235,6 +308,7 @@
 
   function subscribeAll() {
     Object.keys(byTopic).forEach(function (t) { client.subscribe(t, { qos: 1 }); });
+    watchers.forEach(function (w) { client.subscribe(w.pattern, { qos: 1 }); });
   }
 
   // ---- boot ----
@@ -334,6 +408,7 @@
     client.on("message", function (topic, payload) {
       var env; try { env = JSON.parse(payload.toString()); } catch (e) { return; }
       (byTopic[topic] || []).forEach(function (c) { c.update(env); });
+      watchers.forEach(function (w) { if (matches(w.pattern, topic)) w.card.meta(env); });
     });
   }).catch(function (e) {
     if (e && e.message === "unauthorized") return;   // needAccess() already explained it

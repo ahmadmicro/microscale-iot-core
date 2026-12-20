@@ -1,6 +1,6 @@
-# GENERATED from schema/canonical/metrics.yaml v1.2 by tools/gen_fw_registry.py
+# GENERATED from schema/canonical/metrics.yaml v1.3 by tools/gen_fw_registry.py
 # Do not edit — re-run the generator after a registry change.
-VERSION = "1.2"
+VERSION = "1.3"
 # metric: (canonical unit, writable)
 METRICS = {
     "electrical.voltage": ("V", False),
@@ -71,6 +71,8 @@ METRICS = {
     "security.motion": ("bool", False),
     "security.vehicles": ("1", False),
     "security.recording": ("bool", False),
+    "hub.children": ("1", False),
+    "hub.permit_join": ("s", True),
     "device.relay": ("enum", True),
     "device.online": ("bool", False),
     "device.rssi": ("dB[mW]", False),

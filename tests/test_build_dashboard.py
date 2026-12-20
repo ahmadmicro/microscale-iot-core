@@ -80,3 +80,28 @@ def test_runtime_json_is_built_from_example():
     built = yaml.safe_load(GOOD.read_text())
     current = json.loads((ROOT / "dashboard" / "dashboard.json").read_text())
     assert current == built
+
+
+# ---- "Add a device" (pair card, docs/radios.md §3) ----
+
+def _pair_spec(card):
+    return {"site": "forge-a1", "title": "Home", "broker": "wss://x/mqtt",
+            "pages": [{"name": "Devices", "cards": [card]}]}
+
+
+def test_a_pair_card_names_its_hub_and_the_build_fills_in_the_topics(tmp_path):
+    src = tmp_path / "s.yaml"
+    src.write_text(yaml.safe_dump(_pair_spec({"type": "pair", "title": "Add a device", "hub": "hub-01"})))
+    card = json.loads(build(src, None, tmp_path).read_text())["pages"][0]["cards"][0]
+    assert card["bind"] == "ms/forge-a1/hub-01/main/hub.permit_join"
+    assert card["write"] == "ms/forge-a1/hub-01/main/hub.permit_join/cmd"
+    assert card["watch"] == "ms/forge-a1/+/$meta"
+    assert card["seconds"] == 120
+
+
+def test_a_pair_card_without_a_hub_or_with_too_long_a_window_is_refused():
+    assert any("hub" in e for e in validate(_pair_spec({"type": "pair", "title": "Add"})))
+    from build_dashboard import expand
+    spec = _pair_spec({"type": "pair", "title": "Add", "hub": "hub-01", "seconds": 600})
+    expand(spec)
+    assert any("1-254" in e for e in validate(spec))
