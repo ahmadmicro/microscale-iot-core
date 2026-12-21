@@ -83,6 +83,12 @@ partner signs in to Forge (an account flagged as a partner) and works from its p
    nothing is re-keyed and no reading is lost.
 5. **The partner keeps access** to service the site until the owner removes it:
    `DELETE /api/sites/<site>/partner`.
+6. **A site never handed over can be deleted** (a test, a lost job): `DELETE /api/sites/<site>`
+   revokes every key in it, releases its hubs (their label codes can be claimed again) and drops
+   the site. A handed-over site is its owner's: 409.
+
+Forge: staff make an account a partner on /admin/installers. On a sketch's IoT core panel a
+partner picks one of its sites, and the device key is made in that site.
 
 `GET /api/sites?owner=` and `?partner=` list an account's sites. All of these take the
 provisioning token: Forge checks which signed-in account may act on which site. The tables are

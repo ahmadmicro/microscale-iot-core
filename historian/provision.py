@@ -30,6 +30,7 @@ Partner sites (all PROVISION_TOKEN; Forge checks who may act on which site):
     DELETE /sites/{site}/transfer    cancel an unused one
     POST   /sites/transfer/accept    {code, owner}: the site is the new owner's
     DELETE /sites/{site}/partner     the owner removes the installer's access
+    DELETE /sites/{site}             the partner deletes a site never handed over
 
 The broker reads each client's ACL from its JWT and nothing else, so a child is covered from
 the hub's next token: registering or removing a child returns one, and the hub reconnects with
@@ -764,3 +765,31 @@ def remove_partner(site: str, authorization: str | None = Header(None)):
         cur.execute("UPDATE site_owners SET partner=NULL WHERE site=%s", (site,))
         cur.execute("DELETE FROM site_transfers WHERE site=%s AND used_at IS NULL", (site,))
         return _site_row(cur, site)
+
+
+@router.delete("/sites/{site}")
+def delete_site(site: str, authorization: str | None = Header(None)):
+    """A partner's site that was never handed over (a test, a lost job): every key revoked, its
+    hubs released so their codes can be claimed again, the site gone. Once a customer owns it,
+    it is theirs: 409."""
+    _require_provisioner(authorization)
+    site = _check_id("site", site)
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        cur.execute(_SELECT_SITE + " WHERE site=%s FOR UPDATE", (site,))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"no partner site {site}")
+        if row["handed_over_at"] is not None or row["partner"] != row["owner"]:
+            raise HTTPException(status_code=409, detail="the site has been handed over: it belongs to its "
+                                                        "owner now")
+        cur.execute("UPDATE device_keys SET revoked_at=now() WHERE site=%s AND revoked_at IS NULL", (site,))
+        keys = cur.rowcount
+        cur.execute("DELETE FROM hub_children WHERE site=%s", (site,))
+        cur.execute("UPDATE hub_stock SET site=NULL, claimed_at=NULL, claimed_by=NULL, key_sent_at=NULL "
+                    "WHERE site=%s RETURNING serial", (site,))
+        hubs = [r["serial"] for r in cur.fetchall()]
+        cur.execute("DELETE FROM site_transfers WHERE site=%s", (site,))
+        cur.execute("DELETE FROM site_owners WHERE site=%s", (site,))
+    return {"site": site, "deleted": True, "keys_revoked": keys, "hubs_released": hubs,
+            "connected_until_at_most_s": _ttl()}

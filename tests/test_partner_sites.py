@@ -90,3 +90,34 @@ def test_unknown_and_reserved(client):  # noqa: F811
     assert client.delete("/sites/pt-nosuch00/partner", headers=AUTH).status_code == 404
     # "sites" can no longer be a site name: it would be shadowed by these routes
     assert client.post("/keys", json={"site": "sites", "device": "x"}, headers=AUTH).status_code == 422
+
+
+def test_partner_deletes_a_site_never_handed_over(client):  # noqa: F811
+    name = _site(client, label="test job")["site"]
+    hub = client.post("/hubs/stock", json={}, headers=AUTH).json()
+    client.post("/hubs/claim", json={"code": hub["code"], "site": name, "claimed_by": PARTNER}, headers=AUTH)
+    hub_key = client.post("/hub/claim", json={"serial": hub["serial"], "secret": hub["secret"]}).json()["key"]
+    dev_key = client.post("/keys", json={"site": name, "device": "pump-1"}, headers=AUTH).json()["key"]
+    client.post(f"/sites/{name}/transfer", json={"by": PARTNER}, headers=AUTH)
+
+    assert client.delete(f"/sites/{name}").status_code == 401                     # provisioner only
+    r = client.delete(f"/sites/{name}", headers=AUTH)
+    assert r.status_code == 200
+    got = r.json()
+    assert (got["deleted"], got["keys_revoked"], got["hubs_released"]) == (True, 2, [hub["serial"]])
+    assert client.post("/token", json={"key": hub_key}).status_code == 401
+    assert client.post("/token", json={"key": dev_key}).status_code == 401
+    assert client.get(f"/sites/{name}", headers=AUTH).status_code == 404
+    assert client.get("/sites", params={"partner": PARTNER}, headers=AUTH).json() == []
+    assert client.delete(f"/sites/{name}", headers=AUTH).status_code == 404
+    # the hub's label code works again, in another site
+    other = _site(client)["site"]
+    assert client.post("/hubs/claim", json={"code": hub["code"], "site": other}, headers=AUTH).json()["already"] is False
+
+
+def test_a_handed_over_site_cannot_be_deleted(client):  # noqa: F811
+    name = _site(client)["site"]
+    code = client.post(f"/sites/{name}/transfer", json={"by": PARTNER}, headers=AUTH).json()["code"]
+    client.post("/sites/transfer/accept", json={"code": code, "owner": CUSTOMER}, headers=AUTH)
+    assert client.delete(f"/sites/{name}", headers=AUTH).status_code == 409
+    assert client.get(f"/sites/{name}", headers=AUTH).json()["owner"] == CUSTOMER
