@@ -1,0 +1,170 @@
+# LoRaWAN device profiles -> canonical metrics, for adapters/chirpstack_bridge.py (docs/lorawan.md,
+# docs/radios.md §5b). Rule 5, "translate backward": every LoRaWAN sensor has its maker's own payload
+# format. ChirpStack decodes it with the codec on the device's profile (the maker's published
+# JavaScript decoder) into a JSON `object`; this table says which of that object's fields are which
+# canonical metric. One row per device family; no code per device.
+#
+# A device finds its row by, in order:
+#   1. its row in the bridge config (`devices: {<DevEUI>: {profile: <key>}}`);
+#   2. its ChirpStack device tag `microscale_profile` (the bridge's `add-device` sets it);
+#   3. its ChirpStack DEVICE PROFILE NAME: the row whose `match` word is found in it (case, spaces
+#      and punctuation ignored; the longest word found wins, so "lht65n" beats "lht65").
+# A device with no row publishes only its signal (device.rssi, device.snr) and the battery level
+# its status reports give, and the bridge logs once which fields it did not map.
+#
+# Per row:
+#   family    what kind of sensor (for people and docs/lorawan.md; the bridge does not use it)
+#   model     the descriptor's model
+#   match     words of ChirpStack device profile names that pick this row
+#   fields    <field of the decoded object> -> how it maps. A dotted name reaches into a nested
+#             object ("gps.latitude"). Per field:
+#               metric    the canonical metric
+#               channel   default main (a second probe of the same metric gets its own channel)
+#               scale     multiply (mm -> m: 0.001). A number given as text ("1752 mm", "25.60")
+#                         is read up to its unit; text that is not a number ("No sensor") is skipped
+#               values    a table for enums and switches: the decoder's value -> the canonical value
+#                         (keys as text, case ignored: 1, "1", true and "TRUE" are "1" and "true")
+#               invalid   values the decoder sends when there is no reading (327.67 = no probe on
+#                         Dragino's DS18B20 input; 0 = no GPS fix): never published
+#   ignore    fields known and deliberately not mapped (battery VOLTS of a primary cell: a voltage is
+#             not a percentage, and the curve differs by cell; work modes, counters, flags). Fields
+#             neither mapped nor ignored are logged once per device as unmapped.
+#   writable  commands: <channel>/<metric> -> the downlink. fport and the bytes (hex) for each value,
+#             from the maker's manual. Sent through ChirpStack's downlink queue; acked when the
+#             device's next uplink reports the new state (class A: a sleeping device hears its
+#             downlink only after it next sends), `unreachable` if it has not within the bridge's
+#             command_timeout_s.
+#
+# NOT CHECKED ON A DEVICE (21 Dec 2026): the field names are the makers' published decoders' as we
+# know them, and the downlink bytes are from the makers' manuals. The first of each family on the
+# bench confirms or corrects its row (docs/lorawan.md "What is checked").
+version: 1
+
+profiles:
+  # ── Temperature / humidity ────────────────────────────────────────────────
+  dragino.lht65n:
+    family: temperature_humidity
+    model: dragino.lht65n
+    match: [lht65n, lht65]
+    fields:
+      TempC_SHT: { metric: environment.temperature }
+      Hum_SHT:   { metric: environment.humidity }
+      TempC_DS:  { metric: environment.temperature, channel: probe, invalid: [327.67] }   # external DS18B20
+    ignore: [BatV, Bat_status, Ext_sensor, Work_mode, Systimestamp, No_connect]
+
+  milesight.em300-th:
+    family: temperature_humidity
+    model: milesight.em300-th
+    match: [em300th, em300-th]
+    fields:
+      temperature: { metric: environment.temperature }
+      humidity:    { metric: environment.humidity }
+      battery:     { metric: device.battery }          # Milesight reports %
+
+  # ── Water / tank level (distance down to the surface) ─────────────────────
+  dragino.ldds75:
+    family: tank_level
+    model: dragino.ldds75
+    match: [ldds75, ldds20, lds75]
+    fields:
+      Distance:      { metric: level.distance, scale: 0.001 }      # "1752 mm"
+      TempC_DS18B20: { metric: environment.temperature, channel: probe, invalid: [327.67, 0] }
+    ignore: [Bat, BatV, Interrupt_flag, Sensor_flag]
+
+  milesight.em500-udl:
+    family: tank_level
+    model: milesight.em500-udl
+    match: [em500udl, em500-udl]
+    fields:
+      distance: { metric: level.distance, scale: 0.001 }           # mm
+      battery:  { metric: device.battery }
+
+  # ── Soil moisture ─────────────────────────────────────────────────────────
+  dragino.lse01:
+    family: soil
+    model: dragino.lse01
+    match: [lse01]
+    fields:
+      water_SOIL:   { metric: soil.moisture }                      # %
+      temp_SOIL:    { metric: soil.temperature }
+      conduct_SOIL: { metric: soil.conductivity }                  # µS/cm
+      TempC_DS18B20: { metric: environment.temperature, channel: probe, invalid: [327.67, 0] }
+    ignore: [Bat, BatV, Mod, i_flag, s_flag]
+
+  milesight.em500-smtc:
+    family: soil
+    model: milesight.em500-smtc
+    match: [em500smtc, em500-smtc]
+    fields:
+      moisture:    { metric: soil.moisture }
+      temperature: { metric: soil.temperature }
+      ec:          { metric: soil.conductivity }                   # µS/cm
+      battery:     { metric: device.battery }
+
+  # ── Door / contact ────────────────────────────────────────────────────────
+  dragino.lds02:
+    family: contact
+    model: dragino.lds02
+    match: [lds02, lds01]
+    fields:
+      DOOR_OPEN_STATUS: { metric: environment.contact, values: { "1": open, "0": closed } }
+    ignore: [BAT_V, DOOR_OPEN_TIMES, LAST_DOOR_OPEN_DURATION, ALARM, MOD]
+
+  milesight.ws301:
+    family: contact
+    model: milesight.ws301
+    match: [ws301]
+    fields:
+      magnet_status: { metric: environment.contact, values: { open: open, close: closed, closed: closed, "1": open, "0": closed } }
+      battery:       { metric: device.battery }
+    ignore: [tamper_status]
+
+  # ── GPS trackers ──────────────────────────────────────────────────────────
+  dragino.lgt92:
+    family: gps_tracker
+    model: dragino.lgt92
+    match: [lgt92, lgt-92]
+    fields:
+      Latitude:  { metric: position.latitude, invalid: [0] }       # 0 = no fix yet
+      Longitude: { metric: position.longitude, invalid: [0] }
+    ignore: [BatV, ALARM_status, MD, LON, FW, Roll, Pitch, HDOP, Altitude]
+
+  milesight.at101:
+    family: gps_tracker
+    model: milesight.at101
+    match: [at101]
+    fields:
+      latitude:  { metric: position.latitude, invalid: [0] }
+      longitude: { metric: position.longitude, invalid: [0] }
+      battery:   { metric: device.battery }
+      temperature: { metric: environment.temperature }
+    ignore: [motion_status, geofence_status, wifi_scan_result, position]
+
+  # ── Relays and valves (writable) ──────────────────────────────────────────
+  dragino.lt22222-l:
+    family: relay
+    model: dragino.lt22222-l
+    match: [lt22222, lt-22222]
+    fields:
+      RO1_status: { metric: device.relay, channel: ro1, values: { "on": "on", "off": "off" } }
+      RO2_status: { metric: device.relay, channel: ro2, values: { "on": "on", "off": "off" } }
+    ignore: [ACI1_mA, ACI2_mA, AVI1_V, AVI2_V, DI1_status, DI2_status, DO1_status, DO2_status,
+             Work_mode, Hardware_mode, EXTI_Trigger, Count1_times, Count2_times]
+    writable:
+      # 0x03 <RO1> <RO2>: 01 closes (on), 00 opens (off), 11 leaves that relay as it is
+      ro1/device.relay: { fport: 2, encode: { "on": "030111", "off": "030011" } }
+      ro2/device.relay: { fport: 2, encode: { "on": "031101", "off": "031100" } }
+
+  milesight.ws52x:
+    family: relay
+    model: milesight.ws52x
+    match: [ws523, ws525, ws52x]
+    fields:
+      state:   { metric: device.relay, values: { open: "on", close: "off", "on": "on", "off": "off", "1": "on", "0": "off" } }
+      power:   { metric: electrical.active_power }                 # W
+      voltage: { metric: electrical.voltage }                      # V
+      current: { metric: electrical.current, scale: 0.001 }        # mA
+      power_consumption: { metric: electrical.energy }             # W.h
+    ignore: [factor, power_factor]
+    writable:
+      main/device.relay: { fport: 85, encode: { "on": "0801ff", "off": "0800ff" } }

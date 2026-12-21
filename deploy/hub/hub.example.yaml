@@ -18,6 +18,14 @@ timezone: Africa/Lagos     # schedules run in this time
 lora:
   band: 868                # 433 for Ra-01 nodes (10 mW)
 
+# A LoRaWAN gateway (SX1302, EU868) on this hub: declared, not probed (docs/lorawan.md)
+# lorawan:
+#   concentrator: spi      # spi: a Pi HAT (RAK2287/RAK5146 HAT, Seeed WM1302 SPI); usb: a CoreCell USB module
+#   # port: /dev/spidev0.0 # spi default; for usb, found by its USB id (0483:5740) when left out
+#   reset_gpio: 17         # spi: the HAT's SX1302 reset pin
+#   chirpstack: hub        # hub: ChirpStack runs here; cloud: one ChirpStack on our VM
+#   # cloud: { gateway_mqtt: wss://..., mqtt: wss://..., username: <site>, application: <id> }
+
 # Matter devices on Wi-Fi join this network (Thread devices need nothing here)
 # wifi: { ssid: Shop, password_file: /config/wifi.psk }
 

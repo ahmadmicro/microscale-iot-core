@@ -66,7 +66,7 @@ V1_0_WRITABLE = {"device.relay", "light.brightness", "light.color_temp", "light.
 # ---- registry sanity ----
 
 def test_registry_loads_and_is_wellformed():
-    assert schema.SCHEMA_VERSION == "1.4"
+    assert schema.SCHEMA_VERSION == "1.5"
     for metric in schema._METRICS:
         assert schema.canonical_unit(metric), metric
         assert schema.kind(metric) in ("gauge", "counter", "state"), metric
@@ -89,8 +89,12 @@ def test_v1_1_is_purely_additive():
         "battery", "pv", "inverter", "grid", "genset",
         "security",                                    # v1.2
         "hub", "device",                               # v1.3
+        "level", "soil", "position",                   # v1.5: LoRaWAN field sensors
     }
-    assert {m for m in added if schema.category(m) == "device"} == {"device.name"}   # v1.3: "Name it"
+    assert {m for m in added if schema.category(m) == "device"} == {
+        "device.name",                                 # v1.3: "Name it"
+        "device.snr",                                  # v1.5: LoRa signal
+    }
 
 
 def test_security_metrics_leave_people_counting_to_occupancy():

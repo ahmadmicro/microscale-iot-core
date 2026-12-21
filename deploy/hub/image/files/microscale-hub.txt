@@ -1,0 +1,13 @@
+Microscale hub SD card (docs/hub.md "Flash an SD card").
+
+This card becomes one hub when factory.json is put here, next to this file, by
+tools/stock_hub.py --boot-dir <this partition>. On its first start the hub moves
+factory.json off this partition, so a card that has started once has no
+factory.json here: that is expected.
+
+Wi-Fi: set it in Raspberry Pi Imager's OS customisation when writing the card
+(Imager puts firstrun.sh here). A network cable needs nothing.
+
+SSH is off. To turn it on for service: put an empty file named "ssh" here and a
+userconf.txt with one line, <user>:<encrypted password> (made with
+"openssl passwd -6"), or set both in Imager's OS customisation.

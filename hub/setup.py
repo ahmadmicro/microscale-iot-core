@@ -11,12 +11,17 @@ each USB serial port and asks what is on the other end, in the radio's own proto
 A port named in hub.yaml under `ports:` is taken as given and not probed; `skip_ports:` are
 left alone (an RS-485 adapter on a Modbus line, say).
 
+A LoRaWAN concentrator (SX1302) is not probed: it is declared in hub.yaml under `lorawan:`
+(detect_lorawan below says why, and what setup can find on its own).
+
     python -m hub.setup --deploy-dir /deploy          # in the setup container: ./hubctl setup
 
 It writes, under <deploy-dir>:
     .env                          COMPOSE_PROFILES and the radio device paths
     config/run/link.yaml          the cloud link and the scheduler
-    config/run/zigbee2mqtt_bridge.yaml, matter_controller_bridge.yaml, lora_bridge.yaml
+    config/run/zigbee2mqtt_bridge.yaml, matter_controller_bridge.yaml, lora_bridge.yaml,
+                                  chirpstack_bridge.yaml
+    config/secrets/lorawan.env    ChirpStack's secrets (a `lorawan:` section in hub.yaml)
     config/z2m/configuration.yaml Zigbee2MQTT (only its mqtt and serial sections are kept up to date)
     config/mosquitto/passwd, acl  the hub's broker: user `hub` (programs), `dashboard` (LAN code)
     config/secrets/               local.key, hub.pw, lan.code: made once, never printed but the code
@@ -160,6 +165,133 @@ def serial_ports(by_id: Path = Path("/dev/serial/by-id")) -> list[str]:
     except OSError:
         return []
 
+# ── LoRaWAN concentrator (docs/lorawan.md) ───────────────────────────────────
+#
+# An SX1302 concentrator cannot be asked what it is the way the radios above can:
+#   * on SPI (a Pi HAT: RAK2287/RAK5146 on their Pi HAT, Seeed WM1302 SPI) it sits behind
+#     /dev/spidev0.0, which exists on every Pi with SPI on; telling a concentrator from anything
+#     else there means resetting the chip through a GPIO and reading its version register, which
+#     setup must not do to a board it does not know. So an SPI concentrator is DECLARED.
+#   * on USB (RAK5146 USB, RAK2287 USB, Seeed WM1302 USB: the Semtech CoreCell USB design) an
+#     STM32 bridges USB to the SX1302 and shows up as an ST "Virtual COM Port" (USB 0483:5740).
+#     Many other STM32 boards use the same id, so setup only uses the first such port when
+#     hub.yaml asks for a USB concentrator without naming its port, and otherwise only says it
+#     saw one.
+#
+#   lorawan:
+#     concentrator: spi            # or usb
+#     port: /dev/spidev0.0         # spi: the SPI device; usb: a /dev/serial/by-id path (found if left out)
+#     reset_gpio: 17               # spi: the HAT's SX1302 reset pin (17 on RAK and Seeed HATs)
+#     power_gpio: 0                # spi: a power-enable pin, if the HAT has one (0 = none)
+#     gateway_eui: ""              # read from the chip when empty
+#     chirpstack: hub              # hub: ChirpStack on this hub; cloud: one ChirpStack on our VM
+#     cloud: { mqtt: wss://lorawan.microscale.net/mqtt, application: "<id>" }   # chirpstack: cloud
+#     devices: { <DevEUI>: { name: Roof tank, profile: dragino.ldds75, tank: { empty_m: 2.5, full_m: 0.5 } } }
+
+ST_VCP = ("0483", "5740")          # STMicroelectronics Virtual COM Port: the CoreCell USB MCU
+
+
+def usb_id(port: str) -> tuple[str, str] | None:
+    """(vendor, product) of a USB serial port, from sysfs; None when it is not USB."""
+    try:
+        tty = Path(os.path.realpath(port)).name
+        dev = Path(os.path.realpath(f"/sys/class/tty/{tty}/device"))
+        for d in (dev, *dev.parents):
+            if (d / "idVendor").exists():
+                return (d / "idVendor").read_text().strip(), (d / "idProduct").read_text().strip()
+    except OSError:
+        pass
+    return None
+
+
+def detect_lorawan(cfg: dict, ports: list[str],
+                   ids: Callable[[str], tuple[str, str] | None] = usb_id) -> dict[str, dict]:
+    """{"lorawan": {...}} when hub.yaml declares a concentrator (and its USB port is found)."""
+    lw = cfg.get("lorawan")
+    candidates = [p for p in ports if ids(p) == ST_VCP]
+    if not lw:
+        for p in candidates:
+            print(f"setup: {p} may be a LoRaWAN concentrator (USB CoreCell); add `lorawan:` to hub.yaml to use it")
+        return {}
+    kind = str(lw.get("concentrator", "spi")).lower()
+    if kind not in ("spi", "usb"):
+        raise SystemExit("hub.yaml lorawan.concentrator must be spi or usb")
+    port = lw.get("port") or ("/dev/spidev0.0" if kind == "spi" else (candidates[0] if candidates else None))
+    if not port:
+        print("setup: hub.yaml asks for a USB LoRaWAN concentrator and none was found (USB 0483:5740)")
+        return {}
+    mode = str(lw.get("chirpstack", "hub")).lower()
+    if mode not in ("hub", "cloud"):
+        raise SystemExit("hub.yaml lorawan.chirpstack must be hub or cloud")
+    return {"lorawan": {"port": port, "adapter": kind, "chirpstack": mode,
+                        "reset_gpio": int(lw.get("reset_gpio", 17)), "power_gpio": int(lw.get("power_gpio", 0)),
+                        "gateway_eui": str(lw.get("gateway_eui") or ""), "cloud": lw.get("cloud") or {},
+                        "devices": lw.get("devices") or {}}}
+
+
+def write_lorawan(deploy: Path, radios: dict[str, dict], hub_pw: str) -> dict[str, Path]:
+    """The ChirpStack bridge's config and ChirpStack's secrets (config/secrets/lorawan.env, which
+    compose hands to ChirpStack, its gateway bridge and its Postgres)."""
+    lw = radios.get("lorawan")
+    if not lw:
+        return {}
+    conf = deploy / "config"
+    out: dict[str, Path] = {}
+    sec = conf / "secrets"
+    api_secret = _secret(sec / "chirpstack.secret", lambda: secrets.token_urlsafe(32))
+    pg_pw = _secret(sec / "chirpstack.pg", lambda: secrets.token_urlsafe(24))
+    cloud = lw.get("cloud") or {}
+    if lw["chirpstack"] == "cloud":
+        # the gateway bridge logs in to the cloud ChirpStack's broker with the site's own account
+        gw_user = str(cloud.get("username", ""))
+        gw_pw = (sec / "chirpstack-cloud.pw").read_text().strip() if (sec / "chirpstack-cloud.pw").exists() else ""
+        if not gw_pw:
+            print("setup: put the cloud ChirpStack broker password in config/secrets/chirpstack-cloud.pw")
+    else:
+        gw_user, gw_pw = "hub", hub_pw
+    env = sec / "lorawan.env"
+    if env.exists():
+        env.chmod(0o600)
+    fd = os.open(env, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)    # never readable by others
+    with os.fdopen(fd, "w") as fh:
+        fh.write("\n".join([
+            "# written by hub.setup: ChirpStack's secrets on this hub (never printed)",
+            "MQTT_USERNAME=hub", f"MQTT_PASSWORD={hub_pw}",
+            f"CHIRPSTACK_API_SECRET={api_secret}",
+            f"POSTGRES_PASSWORD={pg_pw}", f"CHIRPSTACK_PG_PASSWORD={pg_pw}",
+            f"INTEGRATION__MQTT__AUTH__GENERIC__USERNAME={gw_user}",
+            f"INTEGRATION__MQTT__AUTH__GENERIC__PASSWORD={gw_pw}",
+        ]) + "\n")
+    out["lorawan_env"] = env
+    bridge: dict = {"hub": _bridge_hub(), "broker": {"url": LOCAL_BROKER},
+                    "chirpstack": {"topic_prefix": "application", "applications": ["+"],
+                                   "api": {"url": "http://127.0.0.1:8090",
+                                           "token_file": "/config/secrets/chirpstack.token"}},
+                    "state_file": "/data/lorawan-state.json", "devices": lw.get("devices") or {}}
+    if lw["chirpstack"] == "cloud":
+        # one ChirpStack on our VM: the hub reads its own application's events there
+        bridge["chirpstack"] = {"mqtt": {"url": cloud.get("mqtt", "wss://lorawan.microscale.net/mqtt"),
+                                         "username": cloud.get("username", ""),
+                                         "password_file": "/config/secrets/chirpstack-cloud.pw"},
+                                "topic_prefix": "application",
+                                "applications": [str(cloud.get("application", "+"))]}
+    out["lorawan"] = conf / "run" / "chirpstack_bridge.yaml"
+    out["lorawan"].write_text(yaml.safe_dump(bridge, sort_keys=False))
+    return out
+
+
+def lorawan_env_lines(radios: dict[str, dict]) -> list[str]:
+    lw = radios.get("lorawan") or {}
+    return [f"LORAWAN_COM_TYPE={lw.get('adapter', 'spi').upper()}",
+            f"LORAWAN_PORT={lw.get('port', '/dev/null')}",
+            f"LORAWAN_RESET_GPIO={lw.get('reset_gpio', 17)}",
+            f"LORAWAN_POWER_GPIO={lw.get('power_gpio', 0)}",
+            f"GATEWAY_EUI={lw.get('gateway_eui', '')}",
+            # where the gateway bridge sends the gateway's frames: this hub's broker, or the cloud's
+            "LORAWAN_GW_MQTT=" + (str((lw.get("cloud") or {}).get("gateway_mqtt", "wss://lorawan.microscale.net/mqtt"))
+                                  if lw.get("chirpstack") == "cloud" else "tcp://127.0.0.1:1883")]
+
+
 # ── configs ──────────────────────────────────────────────────────────────────
 
 LOCAL_API = "http://127.0.0.1:8091"
@@ -237,6 +369,8 @@ def write_configs(deploy: Path, cfg: dict, radios: dict[str, dict]) -> dict[str,
 
 def write_env(deploy: Path, cfg: dict, radios: dict[str, dict]) -> Path:
     profiles = sorted(radios)
+    if (radios.get("lorawan") or {}).get("chirpstack") == "cloud":
+        profiles[profiles.index("lorawan")] = "lorawan-cloud"     # gateway side only
     if cfg.get("hem"):
         profiles.append("hem")
     lines = [
@@ -247,6 +381,7 @@ def write_env(deploy: Path, cfg: dict, radios: dict[str, dict]) -> Path:
         f"LORA_PORT={radios.get('lora', {}).get('port', '/dev/null')}",
         f"HUB_IFACE={cfg.get('interface', 'eth0')}",
         f"TZ={cfg.get('timezone', 'Africa/Lagos')}",
+        *lorawan_env_lines(radios),
     ]
     if cfg.get("hem"):
         lines.append(f"HEM_SITE={cfg['hem'].get('site_file', '/config/hem/site.yaml')}")
@@ -257,7 +392,8 @@ def write_env(deploy: Path, cfg: dict, radios: dict[str, dict]) -> Path:
 
 
 def setup(deploy: Path, *, ports: list[str] | None = None,
-          talk: Callable[[str, int, bytes], bytes] = _talk) -> dict:
+          talk: Callable[[str, int, bytes], bytes] = _talk,
+          usb_ids: Callable[[str], tuple[str, str] | None] = usb_id) -> dict:
     conf = deploy / "config"
     hub_yaml = conf / "hub.yaml"
     if not hub_yaml.exists():
@@ -275,8 +411,13 @@ def setup(deploy: Path, *, ports: list[str] | None = None,
     for f in ("passwd", "acl"):
         (mq / f).chmod(0o640)
 
-    radios = detect(serial_ports() if ports is None else ports, cfg, talk)
+    port_list = serial_ports() if ports is None else ports
+    lorawan = detect_lorawan(cfg, port_list, usb_ids)
+    skip = [lorawan["lorawan"]["port"]] if lorawan else []
+    radios = detect(port_list, {**cfg, "skip_ports": [*(cfg.get("skip_ports") or []), *skip]}, talk)
+    radios.update(lorawan)
     files = write_configs(deploy, cfg, radios)
+    files.update(write_lorawan(deploy, radios, hub_pw))
     write_env(deploy, cfg, radios)
     return {"radios": radios, "files": files, "lan_code": code}
 

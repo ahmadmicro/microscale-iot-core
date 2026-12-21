@@ -209,6 +209,7 @@ def test_compose_bundle_is_valid():
         pytest.skip("no docker")
     hub = ROOT / "deploy" / "hub"
     r = subprocess.run(["docker", "compose", "--profile", "zigbee", "--profile", "thread", "--profile", "lora",
+                        "--profile", "lorawan", "--profile", "lorawan-cloud",
                         "--profile", "hem", "--profile", "setup", "config", "--quiet"],
                        cwd=hub, capture_output=True, text=True, env={"PATH": "/usr/local/bin:/usr/bin:/bin",
                                                                       "HOME": str(ROOT)})

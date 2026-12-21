@@ -1,0 +1,11 @@
+# Started by 99-microscale-hub-radios.rules when a USB serial device comes or goes, and by
+# microscale-hub-rescan.timer as a catch-all. It runs ./hubctl setup again only when the set of
+# ports under /dev/serial/by-id changed; otherwise it does nothing.
+[Unit]
+Description=Microscale hub: find the radios again
+After=microscale-hub.service docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/microscale-hub
+ExecStart=/usr/bin/python3 -m hub.firstboot rescan

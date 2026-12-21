@@ -13,7 +13,10 @@ case "${1:-status}" in
       echo "No key yet: the hub collects one once it is claimed with the code on its label."
     else echo "Put the hub key in config/hub.key, or the factory file in config/factory.json."; exit 1
     fi
-    docker compose build -q
+    # HUBCTL_NO_BUILD=1 (the SD-card image's boot service): use the hub image already loaded
+    if [ "${HUBCTL_NO_BUILD:-}" = 1 ] && docker image inspect microscale-hub:local >/dev/null 2>&1; then :
+    else docker compose build -q
+    fi
     HUB_HOSTNAME="$(hostname)" docker compose --profile setup run --rm setup
     docker compose up -d --remove-orphans
     ;;

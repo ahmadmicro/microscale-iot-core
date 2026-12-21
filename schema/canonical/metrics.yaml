@@ -1,9 +1,10 @@
-# Canonical Telemetry Metric Registry — v1.4
+# Canonical Telemetry Metric Registry — v1.5
 # The stable contract for Microscale's IoT services (Layer 2 IP).
 #
 # STATUS: v1.0 FROZEN 2026-08-28 (git tag schema-v1.0). v1.1 adds the storage / generation /
 # genset-control metrics the home-energy management case needs; v1.2 adds the security metrics
-# camera sites need; v1.3 adds the hub metrics radio hubs need (docs/radios.md); v1.4 adds hub.pair_code, pairing a Matter device by its code. PURELY ADDITIVE: no v1.0 metric changed unit or kind, so every v1.0
+# camera sites need; v1.3 adds the hub metrics radio hubs need (docs/radios.md); v1.4 adds hub.pair_code, pairing a Matter device by its code; v1.5 adds the field-sensor metrics LoRaWAN
+# sensors need (level.*, soil.*, position.*) and device.snr. PURELY ADDITIVE: no v1.0 metric changed unit or kind, so every v1.0
 # consumer keeps working unmodified. CI enforces both halves:
 # tests/test_schema.py validates envelopes and descriptors against the JSON Schemas AND pins the
 # whole v1.0 registry (unit + kind per metric) so a future edit cannot silently break the freeze.
@@ -21,7 +22,7 @@
 #    consumed AT the measured node. Directional quantities carry their own signed metric
 #    (battery.power) or a counter pair (electrical.energy / electrical.energy_export). Do NOT
 #    redefine the sign of an existing metric: that is the one genuinely MAJOR change available.
-version: "1.4"
+version: "1.5"
 
 metrics:
   # ── Electrical (the core energy story; grid + generator) ───────────────────
@@ -159,6 +160,22 @@ metrics:
   device.online:             { unit: bool,  kind: state, category: device }
   device.rssi:               { unit: "dB[mW]", kind: gauge, category: device }
   device.battery:            { unit: "%",   kind: gauge, category: device, range: [0, 100] }
+  # v1.5: the radio's signal-to-noise ratio at the receiver (LoRa: the best gateway's SNR, which
+  # goes below 0 dB: LoRa decodes under the noise floor)
+  device.snr:                { unit: dB,    kind: gauge, category: device }
+
+  # ── Field sensors (v1.5: LoRaWAN tank, soil and tracker sensors, docs/lorawan.md) ──
+  # A tank gauge (ultrasonic or radar, mounted on top) measures the distance down to the surface;
+  # how full the tank is needs the tank's own empty and full distances, so level.fraction is only
+  # published for a device whose bridge row gives them. Water, diesel in a day tank: one metric,
+  # whatever the liquid (fuel.level_fraction stays the genset's own gauge).
+  level.distance:            { unit: m,     kind: gauge, category: level }
+  level.fraction:            { unit: "1",   kind: gauge, category: level, range: [0, 1] }
+  soil.moisture:             { unit: "%",   kind: gauge, category: soil, range: [0, 100] }   # volumetric water content
+  soil.temperature:          { unit: Cel,   kind: gauge, category: soil }
+  soil.conductivity:         { unit: uS/cm, kind: gauge, category: soil }                    # EC, µS/cm
+  position.latitude:         { unit: deg,   kind: gauge, category: position, range: [-90, 90] }    # WGS 84
+  position.longitude:        { unit: deg,   kind: gauge, category: position, range: [-180, 180] }
 
 # Source tags (for carbon attribution) are NOT metrics — they are a dimension carried on each
 # reading (`src` in the envelope): grid | generator | solar | battery | unknown.

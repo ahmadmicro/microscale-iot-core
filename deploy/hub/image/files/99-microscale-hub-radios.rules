@@ -1,0 +1,3 @@
+# A USB serial device came or went (a Zigbee stick, a Thread RCP, a LoRa Modem): find the radios
+# again. RUN, not SYSTEMD_WANTS, so a stick taken out is seen too. --no-block: udev must not wait.
+ACTION=="add|remove", SUBSYSTEM=="tty", ENV{ID_BUS}=="usb", RUN+="/usr/bin/systemctl --no-block start microscale-hub-rescan.service"

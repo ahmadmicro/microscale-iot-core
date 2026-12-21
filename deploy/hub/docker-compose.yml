@@ -8,6 +8,9 @@
 #   zigbee  Zigbee2MQTT + the Zigbee bridge
 #   thread  OpenThread border router + matter.js Matter server + the Matter bridge
 #   lora    the LoRa link bridge (our Modem firmware on USB)
+#   lorawan        an SX1302 gateway + ChirpStack on the hub + the ChirpStack bridge (docs/lorawan.md)
+#   lorawan-cloud  the gateway side only, sending to one ChirpStack on our VM, + the bridge (configured,
+#                  not deployed: hub.yaml lorawan.chirpstack: cloud)
 #   hem     the HEM kernel (hub.yaml has a `hem:` section)
 #
 # Everything uses the host's network, on loopback: Matter and Thread need it (mDNS, IPv6,
@@ -130,6 +133,93 @@ services:
       - ${LORA_PORT:-/dev/null}:/dev/lora
     command: ["python", "adapters/lora_bridge.py", "/config/run/lora_bridge.yaml"]
 
+  # ── LoRaWAN (docs/lorawan.md) ──────────────────────────────────────────────
+  # SX1302 concentrator -> lora_pkt_fwd (Semtech UDP, 127.0.0.1:1700) -> ChirpStack Gateway Bridge
+  # -> MQTT eu868/gateway/... -> ChirpStack -> MQTT application/... -> chirpstack-bridge -> ms/...
+  # Secrets: config/secrets/lorawan.env, written by ./hubctl setup. Postgres on 5433 and Redis on
+  # 6380, on loopback. Image tags: ChirpStack major 4, pinned to a release once the bench has run it.
+  lora-pkt-fwd:
+    build: { context: ., dockerfile: sx1302-pkt-fwd.Dockerfile }
+    image: microscale-sx1302-pkt-fwd:2.1.0
+    profiles: [lorawan, lorawan-cloud]
+    network_mode: host
+    restart: unless-stopped
+    privileged: true            # the HAT's reset GPIO (SPI); the USB CoreCell needs only its port
+    devices:
+      - ${LORAWAN_PORT:-/dev/null}:/dev/lorawan
+    environment:
+      LORAWAN_COM_TYPE: ${LORAWAN_COM_TYPE:-SPI}
+      LORAWAN_RESET_GPIO: ${LORAWAN_RESET_GPIO:-17}
+      LORAWAN_POWER_GPIO: ${LORAWAN_POWER_GPIO:-0}
+      GATEWAY_EUI: ${GATEWAY_EUI:-}
+    volumes:
+      - ./config/lorawan/sx1302:/etc/lora:ro
+
+  chirpstack-gateway-bridge:
+    image: chirpstack/chirpstack-gateway-bridge:4
+    profiles: [lorawan, lorawan-cloud]
+    network_mode: host
+    restart: unless-stopped
+    depends_on: [lora-pkt-fwd]
+    env_file:
+      - { path: ./config/secrets/lorawan.env, required: false }
+    environment:
+      # this hub's broker, or the cloud ChirpStack's (lorawan-cloud)
+      INTEGRATION__MQTT__AUTH__GENERIC__SERVERS: ${LORAWAN_GW_MQTT:-tcp://127.0.0.1:1883}
+    volumes:
+      - ./config/lorawan/chirpstack-gateway-bridge:/etc/chirpstack-gateway-bridge:ro
+
+  chirpstack-postgres:
+    image: postgres:16-alpine
+    profiles: [lorawan]
+    network_mode: host
+    restart: unless-stopped
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "port=5433"]
+    env_file:
+      - { path: ./config/secrets/lorawan.env, required: false }
+    environment:
+      POSTGRES_USER: chirpstack
+      POSTGRES_DB: chirpstack
+    volumes:
+      - ./config/lorawan/postgres:/docker-entrypoint-initdb.d:ro
+      - chirpstack-pg:/var/lib/postgresql/data
+
+  chirpstack-redis:
+    image: redis:7-alpine
+    profiles: [lorawan]
+    network_mode: host
+    restart: unless-stopped
+    command: ["redis-server", "--bind", "127.0.0.1", "--port", "6380", "--save", "300", "1", "--appendonly", "no"]
+    volumes:
+      - chirpstack-redis:/data
+
+  chirpstack:
+    image: chirpstack/chirpstack:4
+    profiles: [lorawan]
+    network_mode: host
+    restart: unless-stopped
+    depends_on: [mosquitto, chirpstack-postgres, chirpstack-redis]
+    command: ["-c", "/etc/chirpstack"]
+    env_file:
+      - { path: ./config/secrets/lorawan.env, required: false }
+    volumes:
+      - ./config/lorawan/chirpstack:/etc/chirpstack:ro
+
+  # ChirpStack's REST API (127.0.0.1:8090), for `chirpstack_bridge.py ... add-device`
+  chirpstack-rest-api:
+    image: chirpstack/chirpstack-rest-api:4
+    profiles: [lorawan]
+    network_mode: host
+    restart: unless-stopped
+    depends_on: [chirpstack]
+    command: ["--server", "127.0.0.1:8080", "--bind", "127.0.0.1:8090", "--insecure"]
+
+  chirpstack-bridge:
+    <<: *hub
+    profiles: [lorawan, lorawan-cloud]
+    depends_on: [cloud-link]
+    command: ["python", "adapters/chirpstack_bridge.py", "/config/run/chirpstack_bridge.yaml"]
+
   # ── HEM ────────────────────────────────────────────────────────────────────
   hem:
     profiles: [hem]
@@ -158,3 +248,5 @@ volumes:
   hub-data:
   mosquitto-data:
   matter-data:
+  chirpstack-pg:
+  chirpstack-redis:
