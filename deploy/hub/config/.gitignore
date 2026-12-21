@@ -1,3 +1,6 @@
 # a hub's own settings, key and secrets never go in the repo
 *
 !.gitignore
+# ...except the LoRaWAN templates (no secrets: ChirpStack reads them from secrets/lorawan.env)
+!lorawan/
+!lorawan/**

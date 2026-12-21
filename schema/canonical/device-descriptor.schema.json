@@ -51,8 +51,8 @@
     },
     "radio": {
       "type": "string",
-      "enum": ["zigbee", "thread", "lora", "ble", "ha", "matter"],
-      "description": "v1.3, optional, with via. The radio between the device and its hub (the provisioning API's radios; ha = a Home Assistant entity; v1.4: matter = a Matter device on Wi-Fi or Ethernet, a Matter device on Thread is thread)."
+      "enum": ["zigbee", "thread", "lora", "ble", "ha", "matter", "lorawan"],
+      "description": "v1.3, optional, with via. The radio between the device and its hub (the provisioning API's radios; ha = a Home Assistant entity; v1.4: matter = a Matter device on Wi-Fi or Ethernet, a Matter device on Thread is thread; v1.5: lorawan = a LoRaWAN device through ChirpStack, lora = our own LoRa link)."
     },
     "address": {
       "type": "string",

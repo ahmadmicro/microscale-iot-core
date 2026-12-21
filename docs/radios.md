@@ -92,7 +92,7 @@ children, so it needs a **hub role**:
   hub (`HUB_MAX_CHILDREN`; a 200-child token is about 15 KB, checked on EMQX 5.8). A removed
   child stays covered until the hub's next token, at most `DEVICE_TOKEN_TTL`.
 - Child ids: `<radio>-<last 6 hex of the radio address>` unless the owner renames it
-  (e.g. `zb-3f9a1c`, `th-0a77e2`, `lora-00b41f`).
+  (e.g. `zb-3f9a1c`, `th-0a77e2`, `lora-00b41f`, `lw-b2c3d4` for a LoRaWAN DevEUI).
 - The existing edge-token path stays for boxes we install ourselves.
 
 ---
@@ -251,6 +251,33 @@ is neither radio nor our schema) (on the hub, or one instance on our VM for all 
 `chirpstack_bridge` mapping each device profile's decoded payload to canonical metrics — the
 same one-row-per-device pattern as Zigbee. RadioLib also speaks LoRaWAN, so Forge nodes could
 join a LoRaWAN network later without new hardware.
+
+**Built 21 Dec 2026 (step 8, software; no gateway or sensor run yet).** The guide is
+`docs/lorawan.md`.
+- **Bridge:** `adapters/chirpstack_bridge.py`, on the hub key: ChirpStack v4's MQTT events (up,
+  join, status; JSON) to canonical topics. Each sensor is a child `lw-<last 6 hex of its DevEUI>`
+  (new radio `lorawan` in the provisioning API's `RADIOS`). Uplink time kept, fCnt and
+  deduplication-id dedupe, signal from the best gateway, battery from status events. Commands only
+  for points a row declares writable, queued as ChirpStack downlinks and acked when the device
+  reports the new state. `add-device` creates a sensor in ChirpStack from its label (TR005 QR)
+  through ChirpStack's REST API; the AppKey is never logged.
+- **Table:** `schema/lorawan-profiles.yaml`, a row per family, found by the ChirpStack device
+  profile's name: temperature/humidity, tank level, soil, door contact, GPS tracker, relay
+  (Dragino and Milesight models). Unknown fields are logged once, never guessed.
+- **Schema v1.5:** `level.distance`, `level.fraction`, `soil.moisture`, `soil.temperature`,
+  `soil.conductivity`, `position.latitude`, `position.longitude`, `device.snr`.
+- **Hub:** compose profile `lorawan` (sx1302_hal packet forwarder, ChirpStack Gateway Bridge,
+  ChirpStack with Postgres and Redis, its REST API, the bridge; EU868 configs in
+  `deploy/hub/config/lorawan/`) and `lorawan-cloud` (the gateway side only, to one ChirpStack on
+  our VM: configured, not deployed). The concentrator is declared in hub.yaml (`lorawan:`); setup
+  finds a USB CoreCell's port by its USB id.
+- **Checks:** `tests/test_chirpstack_bridge.py` against the real provisioning API and a live
+  broker, with ChirpStack events written from its documented schema (not captured from a live
+  server).
+
+Not checked: no gateway, sensor or ChirpStack has been run (no images pulled or built); the
+table's field names and the relay downlink bytes are from the makers' decoders and manuals; the
+HAT reset GPIO on a Pi 5.
 
 ### Frequency: Europe's rules
 
@@ -524,7 +551,7 @@ Each step ends with a check that runs without anyone's word on it.
 | 5b | Home Assistant add-on + `home_assistant_bridge` (hub key) | iot-core | class→metric table tests; a real HA box with one Zigbee sensor end to end |
 | 6 | Microscale LoRa link: RadioLib node + hub firmware, frame format, bridge | iot-core + forge | frame/crypto tests; duty-cycle limit test (EU868 1 %); two Ra-01SC boards on the bench |
 | 7 | Thread: OTBR + Matter server on the hub; `matter_controller_bridge`; `radio: thread` sketches | iot-core + forge | a C6/H2 Matter-over-Thread board commissioned by the hub, readings on canonical topics |
-| 8 | LoRaWAN: gateway + ChirpStack + `chirpstack_bridge` | iot-core | one shop-bought LoRaWAN sensor end to end |
+| 8 | LoRaWAN: gateway + ChirpStack + `chirpstack_bridge` | iot-core | one shop-bought LoRaWAN sensor end to end. *Software built 21 Dec 2026 and tested on simulated ChirpStack events (docs/lorawan.md); the end-to-end check with a real SX1302 gateway and sensor is not done.* |
 
 Hardware for the bench: 2–3 ESP32-C6 and 2 ESP32-H2 dev boards, a second ZB-GW04 (or an H2 for
 the Thread RCP), 2 Ra-01SC modules with 868 MHz antennas, a Pi-class board, later one SX1302 gateway.

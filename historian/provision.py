@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS hub_children (
     site       text NOT NULL,
     child      text NOT NULL,               -- device id in the site's topics
     hub        text NOT NULL,               -- the hub key's device id
-    radio      text NOT NULL,               -- zigbee | thread | lora | ble | ha
+    radio      text NOT NULL,               -- zigbee | thread | lora | ble | ha | matter | lorawan
     address    text,                        -- IEEE / EUI-64 / DevEUI / HA entity id
     model      text,
     name       text,                        -- spoken name, set at pairing
@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS site_transfers (
 
 ROLES = ("device", "hub")
 # radio -> the prefix of a child id made from its radio address (docs/radios.md §2)
-RADIOS = {"zigbee": "zb", "thread": "th", "lora": "lora", "ble": "ble", "ha": "ha", "matter": "mt"}
+RADIOS = {"zigbee": "zb", "thread": "th", "lora": "lora", "ble": "ble", "ha": "ha", "matter": "mt", "lorawan": "lw"}
 
 _ready = False
 

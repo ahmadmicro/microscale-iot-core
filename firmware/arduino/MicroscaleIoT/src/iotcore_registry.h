@@ -1,10 +1,10 @@
-// GENERATED from schema/canonical/metrics.yaml v1.4 by tools/gen_fw_registry.py
+// GENERATED from schema/canonical/metrics.yaml v1.5 by tools/gen_fw_registry.py
 // Do not edit - re-run the generator after a registry change.
 #pragma once
 
 namespace iotcore {
 
-static const char* const REGISTRY_VERSION = "1.4";
+static const char* const REGISTRY_VERSION = "1.5";
 
 enum ValueType { IOT_NUMBER, IOT_BOOL, IOT_STRING };
 
@@ -95,6 +95,14 @@ static const MetricInfo METRICS[] = {
   {"device.online", "bool", false, IOT_BOOL, nullptr},
   {"device.rssi", "dB[mW]", false, IOT_NUMBER, nullptr},
   {"device.battery", "%", false, IOT_NUMBER, nullptr},
+  {"device.snr", "dB", false, IOT_NUMBER, nullptr},
+  {"level.distance", "m", false, IOT_NUMBER, nullptr},
+  {"level.fraction", "1", false, IOT_NUMBER, nullptr},
+  {"soil.moisture", "%", false, IOT_NUMBER, nullptr},
+  {"soil.temperature", "Cel", false, IOT_NUMBER, nullptr},
+  {"soil.conductivity", "uS/cm", false, IOT_NUMBER, nullptr},
+  {"position.latitude", "deg", false, IOT_NUMBER, nullptr},
+  {"position.longitude", "deg", false, IOT_NUMBER, nullptr},
 };
 static const unsigned METRIC_COUNT = sizeof(METRICS) / sizeof(METRICS[0]);
 

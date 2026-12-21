@@ -1,0 +1,32 @@
+# ChirpStack Gateway Bridge v4 (docs/lorawan.md): the packet forwarder's Semtech UDP frames on
+# 127.0.0.1:1700 -> MQTT, eu868/gateway/<gateway EUI>/... The broker (this hub's, or the cloud
+# ChirpStack's) and its login come from the environment, which overrides these settings:
+#   INTEGRATION__MQTT__AUTH__GENERIC__SERVERS, ..._USERNAME, ..._PASSWORD (compose and
+#   config/secrets/lorawan.env, written by ./hubctl setup).
+
+[general]
+  log_level=4
+
+[backend]
+  type="semtech_udp"
+
+  [backend.semtech_udp]
+    udp_bind="127.0.0.1:1700"
+
+[integration]
+  marshaler="protobuf"
+
+  [integration.mqtt]
+    event_topic_template="eu868/gateway/{{ .GatewayID }}/event/{{ .EventType }}"
+    state_topic_template="eu868/gateway/{{ .GatewayID }}/state/{{ .StateType }}"
+    command_topic_template="eu868/gateway/{{ .GatewayID }}/command/#"
+
+    [integration.mqtt.auth]
+      type="generic"
+
+      [integration.mqtt.auth.generic]
+        servers=["tcp://127.0.0.1:1883"]
+        username=""
+        password=""
+        qos=0
+        clean_session=true

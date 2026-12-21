@@ -15,6 +15,7 @@ site working when the internet is down (docs/radios.md §6a).
 | Zigbee2MQTT + the Zigbee bridge | the hub's broker + the coordinator stick | a Zigbee stick found |
 | OTBR + matter.js Matter server + the Matter bridge | the hub's broker + the ESP32-H2 RCP + Bluetooth | a Thread RCP found |
 | the LoRa bridge | the hub's broker + our LoRa Modem on USB | a LoRa modem found |
+| SX1302 packet forwarder + ChirpStack Gateway Bridge + ChirpStack (Postgres, Redis, REST API) + the ChirpStack bridge | the hub's broker + the LoRaWAN concentrator | `lorawan:` in hub.yaml (docs/lorawan.md); `chirpstack: cloud` runs the gateway side only |
 | HEM kernel | the hub's broker | `hem:` in hub.yaml (`--dry-run` until `live: true`) |
 
 The bridges are the same programs as on an edge box, run unchanged: their `hub.api` points at the
@@ -111,6 +112,11 @@ Modem answers `{"hello":1}` (Modem firmware 0.1.1). An OpenThread RCP answers a 
 query. An EmberZNet stick (ZB-GW04 v1.2, Sonoff Dongle-E) answers an ASH reset, and a Z-Stack
 stick (Sonoff Dongle-P, CC2652) answers a ZNP ping. In `hub.yaml`, `ports:` names a radio that is
 not found, and `skip_ports:` keeps setup off a port (an RS-485 adapter on a Modbus line).
+
+A LoRaWAN concentrator (SX1302) is not probed: on SPI it cannot be told from anything else without
+resetting it, and a USB CoreCell's STM32 uses an id (0483:5740) many boards share. It is declared
+under `lorawan:` in hub.yaml; for a USB one setup finds the port by that id and keeps the other
+probes off it (docs/lorawan.md).
 
 ## Not yet checked on hardware
 

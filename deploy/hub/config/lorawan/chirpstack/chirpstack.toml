@@ -1,0 +1,50 @@
+# ChirpStack v4 on the hub (docs/lorawan.md). The `lorawan` compose profile mounts this folder as
+# /etc/chirpstack. $VARS come from config/secrets/lorawan.env, written by ./hubctl setup:
+# ChirpStack substitutes environment variables in its config files.
+#
+# Everything is on loopback: Postgres on 5433 and Redis on 6380 (so they never meet another
+# Postgres or Redis on the box), ChirpStack's API on 8080 (the REST proxy on 8090), and the hub's
+# own broker on 1883 for the gateway frames and the application events.
+
+[logging]
+  level="info"
+
+[postgresql]
+  dsn="postgres://chirpstack:$CHIRPSTACK_PG_PASSWORD@127.0.0.1:5433/chirpstack?sslmode=disable"
+  max_open_connections=10
+  min_idle_connections=0
+
+[redis]
+  servers=["redis://127.0.0.1:6380/"]
+  tls_enabled=false
+  cluster=false
+
+[network]
+  # 000000 is the experimental NetID: a private network on one site. A NetID of our own (from the
+  # LoRa Alliance) only matters for roaming between networks.
+  net_id="000000"
+  enabled_regions=["eu868"]          # Nigeria uses Europe's bands (docs/radios.md §5)
+  device_session_ttl="31days"
+  deduplication_delay="200ms"
+
+[api]
+  bind="127.0.0.1:8080"
+  secret="$CHIRPSTACK_API_SECRET"
+
+[gateway]
+  # the hub's own gateway is allowed without registering it; the cloud ChirpStack sets this false
+  # and its gateways are added with `chirpstack_bridge.py ... add-gateway`
+  allow_unknown_gateways=true
+
+[integration]
+  enabled=["mqtt"]
+
+  [integration.mqtt]
+    server="tcp://127.0.0.1:1883/"
+    username="$MQTT_USERNAME"
+    password="$MQTT_PASSWORD"
+    json=true                        # adapters/chirpstack_bridge.py reads JSON events
+    qos=1
+    client_id="chirpstack-integration"
+    event_topic="application/{{application_id}}/device/{{dev_eui}}/event/{{event}}"
+    command_topic="application/{{application_id}}/device/{{dev_eui}}/command/{{command}}"

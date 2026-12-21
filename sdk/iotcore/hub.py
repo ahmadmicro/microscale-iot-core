@@ -36,7 +36,7 @@ Http = Callable[[str, str, dict | None, dict], tuple[int, Any]]
 RENEW_AT = 0.8          # of the token's lifetime
 # radio -> child id prefix; historian/provision.py has the same table and rule
 # (tests/test_cloud_link.py fails if the two ever differ)
-RADIOS = {"zigbee": "zb", "thread": "th", "lora": "lora", "ble": "ble", "ha": "ha", "matter": "mt"}
+RADIOS = {"zigbee": "zb", "thread": "th", "lora": "lora", "ble": "ble", "ha": "ha", "matter": "mt", "lorawan": "lw"}
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 
 

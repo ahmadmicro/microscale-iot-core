@@ -1,6 +1,6 @@
-# GENERATED from schema/canonical/metrics.yaml v1.4 by tools/gen_fw_registry.py
+# GENERATED from schema/canonical/metrics.yaml v1.5 by tools/gen_fw_registry.py
 # Do not edit — re-run the generator after a registry change.
-VERSION = "1.4"
+VERSION = "1.5"
 # metric: (canonical unit, writable)
 METRICS = {
     "electrical.voltage": ("V", False),
@@ -81,4 +81,12 @@ METRICS = {
     "device.online": ("bool", False),
     "device.rssi": ("dB[mW]", False),
     "device.battery": ("%", False),
+    "device.snr": ("dB", False),
+    "level.distance": ("m", False),
+    "level.fraction": ("1", False),
+    "soil.moisture": ("%", False),
+    "soil.temperature": ("Cel", False),
+    "soil.conductivity": ("uS/cm", False),
+    "position.latitude": ("deg", False),
+    "position.longitude": ("deg", False),
 }
