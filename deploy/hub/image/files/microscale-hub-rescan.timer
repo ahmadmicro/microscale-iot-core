@@ -1,0 +1,10 @@
+# A catch-all for a hot-plug event that arrived while a rescan was already running.
+[Unit]
+Description=Microscale hub: check the radios every ten minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=10min
+
+[Install]
+WantedBy=timers.target

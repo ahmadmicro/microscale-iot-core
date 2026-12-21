@@ -1,0 +1,10 @@
+# A small status page on port 80 while the LAN dashboard is not up (first start failed or is
+# waiting). Not enabled: hub/firstboot.py starts it on an error and stops it before setup, since
+# the LAN dashboard (nginx) needs port 80.
+[Unit]
+Description=Microscale hub: status page until the LAN dashboard is up
+
+[Service]
+ExecStart=/usr/bin/python3 -m http.server 80 --bind 0.0.0.0 --directory /var/lib/microscale-hub/status
+Restart=on-failure
+RestartSec=10

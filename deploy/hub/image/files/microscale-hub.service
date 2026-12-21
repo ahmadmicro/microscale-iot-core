@@ -1,0 +1,22 @@
+# The hub's boot service (hub/firstboot.py, docs/hub.md "Flash an SD card"). Every boot: the first
+# time it takes factory.json off the boot partition, names the Pi, and runs ./hubctl setup; after
+# that it only checks whether a radio came or went while the Pi was off.
+# A card with no factory.json exits 0 with an error state (status page on port 80): no loop.
+# A failure that can pass (no internet yet) exits 1 and is tried again every two minutes.
+[Unit]
+Description=Microscale hub: first start, then radio check
+Wants=network-online.target docker.service
+After=network-online.target docker.service local-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/microscale-hub
+ExecStart=/usr/bin/python3 -m hub.firstboot boot
+Restart=on-failure
+RestartSec=120
+# the first start pulls and builds the hub's images: it can take a long time on a slow line
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

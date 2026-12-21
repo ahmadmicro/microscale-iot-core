@@ -45,10 +45,12 @@ internet returns.
 A hub leaves the bench with no key. It has a **serial**, a **factory secret** on its card and a
 **claim code** on its label.
 
-1. **Stocking it (us):** `python tools/stock_hub.py --config-dir <card>/deploy/hub/config`
-   calls `POST /api/hubs/stock` (provisioning token). It writes `factory.json` (serial + secret,
-   mode 600) on the card and prints the label: the serial and the code, `xxxx-xxxx-xxxx`. The API
-   keeps only hashes of the secret and the code, so neither can be shown again.
+1. **Stocking it (us):** `python tools/stock_hub.py --boot-dir <card's boot partition>` for a
+   card written with the hub image (below), or `--config-dir <card>/deploy/hub/config` for one
+   installed by hand. It calls `POST /api/hubs/stock` (provisioning token), writes `factory.json`
+   (serial + secret) on the card and prints the label: the serial and the code,
+   `xxxx-xxxx-xxxx`. The API keeps only hashes of the secret and the code, so neither can be
+   shown again.
 2. **Claiming it (the customer, through Forge, or a partner):** `POST /api/hubs/claim
    {code, site, claimed_by}`. The code may be typed in any case, with spaces or dashes.
    Claiming it again into the same site is fine; into another site is refused until the hub is
@@ -89,7 +91,57 @@ provisioning token: Forge checks which signed-in account may act on which site. 
 `site_owners` and `site_transfers` (code hashes only). A customer's own site (`forge-<hash>`) is
 not in `site_owners`; it is theirs by its name.
 
-## Installing one (today, by hand)
+## Flash an SD card
+
+The hub image (`deploy/hub/image/`, how it is built: its README) is the same for every hub. A
+card becomes one hub when we stock it: `factory.json` goes on the card's boot partition. Nobody
+types a key, and nobody needs a terminal.
+
+**Us, at the bench, once per hub:**
+
+1. Write `microscale-hub-<version>.img.xz` to the card with Raspberry Pi Imager ("Choose OS" →
+   "Use custom") or balenaEtcher. Pi 4 or Pi 5, a 16 GB card or larger.
+2. Take the card out and put it back: the computer shows its boot partition (`bootfs`, with
+   `microscale-hub.txt` on it).
+3. `python tools/stock_hub.py --boot-dir /Volumes/bootfs --note "Pi 4 + ZB-GW04"` (on Linux the
+   partition is under `/media/<you>/bootfs`). It refuses a folder that is not a hub card. Print
+   the label it shows (serial + claim code), eject the card, put it in the hub.
+
+**The partner, on site:**
+
+1. Plug in the radios (Zigbee stick, Thread radio, LoRa Modem) and a network cable, then power.
+2. Wait several minutes the first time: the hub fetches its programs (it needs the internet
+   once), names itself after its serial and finds its radios. After that it starts in a minute
+   and needs no internet.
+3. Claim it on Forge with the code on its label (above). The hub collects its key by itself.
+4. A radio added later is found when it is plugged in: no restart.
+
+**Wi-Fi instead of a cable:** when writing the card, Raspberry Pi Imager's "Edit settings" →
+"Configure wireless LAN" (and the Wi-Fi country). On Bookworm that is Pi OS's standard way: Imager
+writes `firstrun.sh` on the boot partition and Pi OS applies it on the first start. A
+`wpa_supplicant.conf` dropped on the boot partition does nothing on Bookworm (it uses
+NetworkManager). The hub uses `wlan0` when no cable is plugged in at its first start.
+
+**If it does not come up:** open `http://hub-xxxxxx.local/` (the serial from the label) from a
+phone or laptop on the same network. While the hub is not running, that page says why: "waiting
+to try again" (no internet yet: it tries every two minutes by itself). A card that was flashed but
+never stocked has no serial to take its name from, so its page is at `http://raspberrypi.local/`
+(or the name set in Imager) and says "no factory.json on the card": stock it as above and start
+it again.
+
+**SSH, as a fallback only.** It is off. To turn it on, put an empty file named `ssh` and a
+`userconf.txt` (one line, `<user>:<hash>` from `openssl passwd -6`) on the boot partition, or set
+user, password and SSH in Imager's "Edit settings" when writing the card. Then
+`ssh <user>@hub-xxxxxx.local`, and `cd /opt/microscale-hub/deploy/hub && sudo ./hubctl status`.
+`sudo python3 -m hub.firstboot status` (in `/opt/microscale-hub`) and
+`journalctl -u microscale-hub` show what the boot service did.
+
+**Not solved yet:** the LAN dashboard's link with its code is printed by setup into the journal
+only, so without SSH a partner cannot read it yet (Forge should show it). Re-flashing a hub's card
+wipes its factory secret and its key: the hub has to be released and stocked again, with a new
+label.
+
+## Installing one by hand (the fallback)
 
 1. Raspberry Pi OS Lite 64-bit, Docker (`curl -fsSL https://get.docker.com | sh`), this repo.
 2. Either stock it (above) so it collects its own key, or issue a hub key directly
@@ -117,8 +169,10 @@ not found, and `skip_ports:` keeps setup off a port (an RS-485 adapter on a Modb
 Tested here: claiming (`tests/test_hub_claim.py`, the real API), the cloud link against the real provisioning API and two real brokers, with the
 internet cut mid-test, a restart while offline, and reconnection (`tests/test_cloud_link.py`).
 Also tested: setup's configs, the broker's passwords and ACL (real mosquitto), the scheduler, and
-the compose file. **Not yet run on a Pi:** the images have not been built here (no Docker daemon
-on the dev machine); OTBR's options and the Bluetooth pass-through for the Matter server; the
+the compose file. The SD card's boot service (`tests/test_firstboot.py`, against a temp directory
+standing for `/`, with docker, systemctl and hubctl stubbed). **Not yet run on a Pi:** the images
+have not been built here (no Docker daemon on the dev machine); the SD-card image has never been
+built or booted (the build downloads Raspberry Pi OS and Docker); OTBR's options and the Bluetooth pass-through for the Matter server; the
 probes against real sticks; HEM in the bundle. The bench check is a Pi with a ZB-GW04, an
 ESP32-H2 RCP and a LoRa Modem: pull the Ethernet cable, then check that switching, schedules and
 HEM keep working and the readings arrive on reconnect.

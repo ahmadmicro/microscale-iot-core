@@ -442,6 +442,25 @@ suite: 314 passed.
 *Not done:* the images built and run on a Pi with real radios (bench); the claim code and the
 partner role (new tables: SQL first); the flashable SD-card image.
 
+**Built 21 Dec 2026: the flashable SD-card image** (docs/hub.md "Flash an SD card";
+`deploy/hub/image/`). One image for every Pi 4 / Pi 5 hub: `build.sh` customises the official
+Raspberry Pi OS Lite 64-bit (Bookworm) image (loop-mount + chroot), installs Docker and the
+compose plugin, puts the bundle in `/opt/microscale-hub` and enables a boot service. No hub's
+secrets are in the image: `tools/stock_hub.py --boot-dir` writes `factory.json` on the card's boot
+partition at stocking time, and the boot service (`hub/firstboot.py`) moves it to the config
+folder (mode 600), deletes it from the FAT partition, names the Pi after the serial
+(`hub-xxxxxx.local`), and runs `./hubctl setup`. A USB radio plugged in later runs setup again
+(udev rule + a ten-minute timer). A card that was never stocked shows why on a status page on
+port 80, with no restart loop; no internet on first start is retried every two minutes. Wi-Fi:
+Imager's OS customisation (`firstrun.sh`). SSH off; a partner turns it on with `ssh` +
+`userconf.txt` on the boot partition. *Checked:* the boot service against a temp directory
+standing for `/` with docker, systemctl and hubctl stubbed (factory moved, mode 600, removed from
+the boot partition, hostname, second boot a no-op, no factory = error state not a loop, hot-plug
+rescan, retry after a failed setup), `stock_hub --boot-dir`, and `build.sh --check`. *Not
+checked:* the image has never been built (it needs the Raspberry Pi OS download and Docker's
+packages) or booted on a Pi; Imager's Wi-Fi settings on our custom image; udev's events from real
+sticks. *Not done:* the LAN dashboard link reaches nobody without SSH (Forge should show it).
+
 ---
 
 ## 7. Things that are easy to miss
