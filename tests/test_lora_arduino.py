@@ -1,6 +1,7 @@
 """The LoRa node library (firmware/arduino/MicroscaleLoRa) puts the same bytes on air as the hub
 expects: its core is built for this PC and checked against FIPS-197, RFC 4493 and the hub's
 own Python (sdk/iotcore/lora.py). Needs a C++17 compiler; skips otherwise."""
+import re
 import shutil
 import subprocess
 
@@ -56,3 +57,23 @@ def test_airtime_and_duty_cycle_agree_with_the_hub(run):
     for got, (sf, n) in zip(ms, [(7, 20), (12, 64), (9, 34)]):
         assert got == pytest.approx(lora.RadioParams(sf=sf).airtime_s(n) * 1000, abs=1)
     assert out["offtime"] == "24453 2223 1"          # 1 %, 10 %, and outside EU868: never
+
+
+def test_radio_calls_go_through_the_hz_layer():
+    """RadioLib 8 takes Hz as integers where 7 took MHz as floats, and a float still compiles
+    against 8 (868.1 becomes 868 Hz). Only ms_lora_radio.h may call these directly."""
+    direct = re.compile(r"\b(?:radio_?)\s*\.\s*(?:begin|setFrequency|setBandwidth|setPacketReceivedAction|"
+                        r"clearPacketReceivedAction|setIrqAction|clearIrqAction)\s*\(")
+    found = []
+    for path in [*LIB.glob("src/*"), *LIB.glob("examples/*/*.ino")]:
+        if path.name == "ms_lora_radio.h":
+            continue
+        for n, line in enumerate(path.read_text().splitlines(), 1):
+            if direct.search(line.split("//")[0]):
+                found.append(f"{path.relative_to(LIB)}:{n}: {line.strip()}")
+    assert not found, "call these through mslora::radio* (src/ms_lora_radio.h):\n" + "\n".join(found)
+    # and the band constants are whole Hz
+    header = (LIB / "src" / "MicroscaleLoRa.h").read_text()
+    for name in ("UPLINK_HZ", "DOWNLINK_HZ", "BW_HZ"):
+        for value in re.findall(rf"#define MSLORA_{name} (\S+)", header):
+            assert re.fullmatch(r"\d+UL", value), f"MSLORA_{name} {value} is not whole Hz"

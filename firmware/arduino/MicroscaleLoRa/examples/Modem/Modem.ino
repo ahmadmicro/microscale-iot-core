@@ -9,16 +9,17 @@
 // Times are this board's esp_timer clock, so the bridge only ever adds to a time it was given.
 #include <ArduinoJson.h>
 #include <RadioLib.h>
+#include <ms_lora_radio.h>                           // RadioLib 7 and 8, in Hz (MicroscaleLoRa)
 
 const int PIN_NSS = 7, PIN_DIO1 = 3, PIN_RST = 2, PIN_BUSY = 4;
 
 SX1262 radio = new Module(PIN_NSS, PIN_DIO1, PIN_RST, PIN_BUSY);
 
-struct Params { float mhz = 868.1; float khz = 125; uint8_t sf = 9; uint8_t sw = 0x12; } rx;
+struct Params { uint32_t hz = 868100000UL; uint32_t bwHz = 125000UL; uint8_t sf = 9; uint8_t sw = 0x12; } rx;
 volatile bool received = false;
 volatile int64_t receivedAt = 0;
 
-struct Tx { bool waiting = false; uint8_t data[64]; size_t len = 0; float mhz = 869.525; uint8_t sf = 9; float khz = 125; int8_t dbm = 14; int64_t at = 0; } tx;
+struct Tx { bool waiting = false; uint8_t data[64]; size_t len = 0; uint32_t hz = 869525000UL; uint8_t sf = 9; uint32_t bwHz = 125000UL; int8_t dbm = 14; int64_t at = 0; } tx;
 
 void IRAM_ATTR onPacket() {
   receivedAt = esp_timer_get_time();
@@ -26,9 +27,9 @@ void IRAM_ATTR onPacket() {
 }
 
 void listen() {
-  radio.setFrequency(rx.mhz);
+  mslora::radioFrequency(radio, rx.hz);
   radio.setSpreadingFactor(rx.sf);
-  radio.setBandwidth(rx.khz);
+  mslora::radioBandwidth(radio, rx.bwHz);
   radio.startReceive();
 }
 
@@ -41,11 +42,11 @@ void report(const char* key, const char* value) {
 
 void setup() {
   Serial.begin(115200);
-  int st = radio.begin(rx.mhz, rx.khz, rx.sf, 5, rx.sw, 14, 8);
+  int st = mslora::radioBegin(radio, rx.hz, rx.bwHz, rx.sf, 5, rx.sw, 14, 8);
   if (st != 0) {
     report("err", "radio did not start: check the wiring");
   }
-  radio.setPacketReceivedAction(onPacket);
+  mslora::radioOnPacket(radio, onPacket);
   listen();
 }
 
@@ -59,9 +60,9 @@ void handleLine(const String& line) {
     serializeJson(r, Serial);
     Serial.println();
   } else if (d["cfg"].is<JsonObject>()) {
-    rx.mhz = d["cfg"]["f"].as<double>() / 1e6;
+    rx.hz = d["cfg"]["f"] | 868100000UL;
     rx.sf = d["cfg"]["sf"] | 9;
-    rx.khz = (d["cfg"]["bw"] | 125000) / 1000.0;
+    rx.bwHz = d["cfg"]["bw"] | 125000UL;
     rx.sw = d["cfg"]["sw"] | 0x12;
     radio.setSyncWord(rx.sw);
     listen();
@@ -71,9 +72,9 @@ void handleLine(const String& line) {
     if (n > sizeof tx.data) { report("err", "frame too long"); return; }
     for (size_t i = 0; i < n; i++) sscanf(hex + 2 * i, "%2hhx", &tx.data[i]);
     tx.len = n;
-    tx.mhz = d["f"].as<double>() / 1e6;
+    tx.hz = d["f"] | 869525000UL;
     tx.sf = d["sf"] | 9;
-    tx.khz = (d["bw"] | 125000) / 1000.0;
+    tx.bwHz = d["bw"] | 125000UL;
     tx.dbm = d["p"] | 14;
     tx.at = d["at"].as<int64_t>();
     tx.waiting = true;
@@ -114,8 +115,9 @@ void loop() {
     } else if (now >= tx.at - 2000) {                // switching the radio takes ~1-2 ms
       tx.waiting = false;
       radio.standby();
-      radio.setFrequency(tx.mhz);
+      mslora::radioFrequency(radio, tx.hz);
       radio.setSpreadingFactor(tx.sf);
+      mslora::radioBandwidth(radio, tx.bwHz);
       radio.setOutputPower(tx.dbm);
       while (esp_timer_get_time() < tx.at) {}
       int st = radio.transmit(tx.data, tx.len);

@@ -6,9 +6,10 @@ after it sends. The frame format, the keys and the radio settings are in
 [docs/lora-link.md](../../../docs/lora-link.md).
 
 - Works with any RadioLib LoRa radio: SX1262 (Ra-01SC) and SX1278 (Ra-01).
-- Needs RadioLib 7 (built and measured on 7.7.1). RadioLib 8.0 changed `begin()` and dropped the
-  packet-received callbacks, so this library does not build on it yet: in the Library Manager,
-  pick 7.7.1 from RadioLib's version list.
+- Builds on RadioLib 7 and 8 (compiled on 7.7.1 and 8.0.0). RadioLib 8 takes frequencies in
+  whole Hz where 7 took MHz, so `868.1` passed to it becomes 868 Hz without an error: the library
+  and the Modem example make every radio call through `src/ms_lora_radio.h`, in Hz, and so
+  should any sketch that touches the radio directly.
 - Needs a board with room for RadioLib: ESP32, RP2040, ATmega2560 and similar. An ATmega328
   (Uno, Nano) does not fit.
 - Keeps Europe's 1 % duty cycle: `send()` returns `MSLORA_TOO_SOON` if called early, and

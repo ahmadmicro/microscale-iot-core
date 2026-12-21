@@ -22,6 +22,7 @@
 
 #include "ms_lora_core.h"
 #include "ms_lora_ids.h"
+#include "ms_lora_radio.h"
 
 #if defined(ESP32)
 #include <Preferences.h>
@@ -48,17 +49,20 @@
 #define MSLORA_BAND 868
 #endif
 #if MSLORA_BAND == 433
-#define MSLORA_UPLINK_MHZ 433.175
-#define MSLORA_DOWNLINK_MHZ 434.665
+#define MSLORA_UPLINK_HZ 433175000UL
+#define MSLORA_DOWNLINK_HZ 434665000UL
 #define MSLORA_POWER_DBM 10       // 10 mW e.r.p.: the 433 MHz limit
 #elif MSLORA_BAND == 868
-#define MSLORA_UPLINK_MHZ 868.1
-#define MSLORA_DOWNLINK_MHZ 869.525
+#define MSLORA_UPLINK_HZ 868100000UL
+#define MSLORA_DOWNLINK_HZ 869525000UL
 #define MSLORA_POWER_DBM 14       // 25 mW e.r.p. with an antenna of 2 dBi or less
 #else
 #error "MSLORA_BAND must be 868 or 433"
 #endif
-#define MSLORA_BW_KHZ 125.0
+// in Hz, so they mean the same to RadioLib 7 and 8 (ms_lora_radio.h); the MHz forms are for reading
+#define MSLORA_UPLINK_MHZ (MSLORA_UPLINK_HZ / 1e6)
+#define MSLORA_DOWNLINK_MHZ (MSLORA_DOWNLINK_HZ / 1e6)
+#define MSLORA_BW_HZ 125000UL
 #define MSLORA_SF 9
 #define MSLORA_CR 5               // 4/5
 #define MSLORA_SYNC_WORD 0x12     // private network, not LoRaWAN's 0x34
@@ -84,8 +88,8 @@ class MicroscaleLoRa {
     nodeId_ = nodeId;
     keys_.derive(key);
     loadCounters();
-    return radio_.begin(MSLORA_UPLINK_MHZ, MSLORA_BW_KHZ, MSLORA_SF, MSLORA_CR, MSLORA_SYNC_WORD,
-                        MSLORA_POWER_DBM, MSLORA_PREAMBLE);
+    return mslora::radioBegin(radio_, MSLORA_UPLINK_HZ, MSLORA_BW_HZ, MSLORA_SF, MSLORA_CR, MSLORA_SYNC_WORD,
+                              MSLORA_POWER_DBM, MSLORA_PREAMBLE);
   }
 
   void onCommand(MsLoraCommandFn fn) { onCommand_ = fn; }
@@ -105,11 +109,11 @@ class MicroscaleLoRa {
     nextSeq();
     size_t len = mslora::encode(mslora::UP, nodeId_, seq_, keys_, pending_, n_,
                                 listen ? mslora::F_LISTENING : 0, frame);
-    lastAirMs_ = mslora::airtime_ms(MSLORA_SF, 125000UL, (uint8_t)len);
+    lastAirMs_ = mslora::airtime_ms(MSLORA_SF, MSLORA_BW_HZ, (uint8_t)len);
     int st = radio_.transmit(frame, len);
     uint32_t done = millis();
     sentOnce_ = true;
-    freeAt_ = done + mslora::off_time_ms((uint32_t)(MSLORA_UPLINK_MHZ * 1e6), lastAirMs_);
+    freeAt_ = done + mslora::off_time_ms(MSLORA_UPLINK_HZ, lastAirMs_);
     n_ = 0;
     if (st != 0) return MSLORA_RADIO_ERROR;
     if (!listen) return MSLORA_SENT;
@@ -119,22 +123,22 @@ class MicroscaleLoRa {
   // The shortest wait before the next frame of this size is allowed (1 % duty cycle).
   uint32_t minIntervalMs(uint8_t readings = mslora::MAX_READINGS) const {
     uint8_t len = mslora::HEADER + 1 + mslora::READING * readings + mslora::MIC_LEN;
-    uint32_t air = mslora::airtime_ms(MSLORA_SF, 125000UL, len);
-    return air + mslora::off_time_ms((uint32_t)(MSLORA_UPLINK_MHZ * 1e6), air);
+    uint32_t air = mslora::airtime_ms(MSLORA_SF, MSLORA_BW_HZ, len);
+    return air + mslora::off_time_ms(MSLORA_UPLINK_HZ, air);
   }
 
   uint32_t frameCounter() const { return seq_; }
 
  private:
   bool receiveWindow(uint32_t txDone) {
-    radio_.setFrequency(MSLORA_DOWNLINK_MHZ);
+    mslora::radioFrequency(radio_, MSLORA_DOWNLINK_HZ);
     // listen from a little before the hub sends until its longest frame could have ended
     while ((int32_t)(millis() - (txDone + MSLORA_RX_DELAY_MS - 50)) < 0) delay(1);
-    uint32_t until = txDone + MSLORA_RX_DELAY_MS + mslora::airtime_ms(MSLORA_SF, 125000UL, mslora::MAX_PAYLOAD) + 100;
+    uint32_t until = txDone + MSLORA_RX_DELAY_MS + mslora::airtime_ms(MSLORA_SF, MSLORA_BW_HZ, mslora::MAX_PAYLOAD) + 100;
     bool got = false;
     flag_ = false;
     self_ = this;
-    radio_.setPacketReceivedAction(onPacket);
+    mslora::radioOnPacket(radio_, onPacket);
     radio_.startReceive();
     while ((int32_t)(millis() - until) < 0 && !flag_) delay(1);
     if (flag_) {
@@ -155,8 +159,8 @@ class MicroscaleLoRa {
       }
     }
     radio_.standby();
-    radio_.clearPacketReceivedAction();
-    radio_.setFrequency(MSLORA_UPLINK_MHZ);
+    mslora::radioClearOnPacket(radio_);
+    mslora::radioFrequency(radio_, MSLORA_UPLINK_HZ);
     return got;
   }
 

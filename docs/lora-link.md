@@ -82,7 +82,9 @@ hub and `#define MSLORA_BAND 433` in the node's sketch.
   computer. The modem knows no keys; the bridge does everything else.
 - **Nodes**: any board with room for RadioLib.
   - Measured with RadioLib 7.7.1: an ESP32-C3 node uses 24 % of flash, and an ATmega2560 (Mega)
-    uses 16 %.
+    uses 16 %. The library builds on RadioLib 8 too (0.2.0, 21 Dec 2026): the Node example on an
+    ESP32-C3 is 22 % on both 7.7.1 and 8.0.0. RadioLib 8 takes Hz, not MHz, so radio calls go
+    through `src/ms_lora_radio.h`.
   - An ATmega328 (Uno, Nano) does not fit: RadioLib's SX1262 driver alone is 109 % of its flash
     (SX1278: 106 %). Forge must not offer LoRa on those boards.
 - **433 MHz parts** (Ra-01, SX1278) use the same library with `MSLORA_BAND 433`, which holds them
