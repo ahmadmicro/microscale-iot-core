@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import sqlite3
 import sys
 import threading
@@ -60,6 +61,8 @@ REPLAY_BATCH = 200                  # spooled readings sent per pass
 DEDUPE_KEEP = 2000                  # command ids remembered
 DASHBOARD_EVERY_S = 3600.0
 CLAIM_EVERY_S = 30.0                # a hub waiting to be claimed asks this often
+LAN_EVERY_S = 6 * 3600.0            # the LAN dashboard report is sent again this often (and on change)
+LAN_CHECK_S = 300.0                 # how often the hub looks at its own address
 LOCAL_TOKEN_TTL = 365 * 86400       # the hub's own broker: the password never expires
 
 
@@ -239,6 +242,12 @@ class CloudLink:
         self._dash_broker = dash.get("broker", "/mqtt")
         self._dash_url = dash.get("url")
         self._dash_at = 0.0
+        # where the LAN dashboard is (docs/hub.md "The LAN dashboard"): told to the cloud for Forge
+        lan = cfg.get("lan") or {}
+        self._lan_host = lan.get("host") or os.environ.get("HUB_HOSTNAME") or None
+        self._lan_code_file = lan.get("code_file")
+        self._lan_sent: tuple[dict, float] | None = None    # what was sent, when
+        self._lan_at = 0.0
 
         self._local = None                              # paho clients, made in start()
         self._cloud = None
@@ -632,6 +641,45 @@ class CloudLink:
         self.claim_state = "claimed"
         print(f"cloud link: claimed into {reply['site']} as {reply['device']}; key saved")
 
+    # ---- the LAN dashboard ----
+    def _lan_addresses(self) -> list[str]:
+        """The hub's address on the site's network: the one a packet to the cloud would leave
+        from (a UDP connect sends nothing)."""
+        host = urlparse(self.api).hostname or "iot.microscale.net"
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((host, 443))
+                ip = s.getsockname()[0]
+        except OSError:
+            return []
+        return [] if ip.startswith("127.") or ip == "0.0.0.0" else [ip]
+
+    def lan_report(self) -> dict:
+        code = _read(self._lan_code_file) if self._lan_code_file else ""
+        return {"host": self._lan_host, "addresses": self._lan_addresses(), "code": code or None}
+
+    def _report_lan(self) -> None:
+        """Tell the cloud where the LAN dashboard is: after logging in, when it changes, and
+        every few hours so Forge knows it is current."""
+        now = self._clock()
+        if now < self._lan_at or not (self.session and self.session.token):
+            return
+        self._lan_at = now + LAN_CHECK_S
+        report = self.lan_report()
+        if not (report["host"] or report["addresses"]):
+            return
+        if self._lan_sent and self._lan_sent[0] == report and now - self._lan_sent[1] < LAN_EVERY_S:
+            return
+        try:
+            status, reply = self._http("PUT", f"{self.api}/hub/lan", report,
+                                       {"Authorization": f"Bearer {self.session.token}"})
+        except OSError:
+            return
+        if status == 200:
+            self._lan_sent = (report, now)
+        else:
+            print(f"cloud link: the cloud did not take the LAN dashboard address ({status})")
+
     def tick(self) -> None:
         if self.session is None:
             self._collect_key()
@@ -645,6 +693,7 @@ class CloudLink:
             self._connect_local()
         self._replay()
         self._refresh_dashboard()
+        self._report_lan()
 
     def start(self) -> None:
         host, _, port = self.local_listen.rpartition(":")

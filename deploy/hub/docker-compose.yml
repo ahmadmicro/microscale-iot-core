@@ -93,7 +93,9 @@ services:
 
   # ── Thread + Matter ────────────────────────────────────────────────────────
   otbr:
-    image: openthread/otbr:latest
+    # openthread/otbr publishes only :latest (no version tags), so it is pinned by digest: the
+    # multi-arch :latest of 18 Dec 2026 (amd64, arm64, arm/v7). Bump: new digest from Docker Hub.
+    image: openthread/otbr:latest@sha256:d0aaaa2974e5c16dbaeb3ca6855381fe76d6a01d717e0d8107e44f3f07ef87b9
     profiles: [thread]
     network_mode: host
     restart: unless-stopped
@@ -137,7 +139,9 @@ services:
   # SX1302 concentrator -> lora_pkt_fwd (Semtech UDP, 127.0.0.1:1700) -> ChirpStack Gateway Bridge
   # -> MQTT eu868/gateway/... -> ChirpStack -> MQTT application/... -> chirpstack-bridge -> ms/...
   # Secrets: config/secrets/lorawan.env, written by ./hubctl setup. Postgres on 5433 and Redis on
-  # 6380, on loopback. Image tags: ChirpStack major 4, pinned to a release once the bench has run it.
+  # 6380, on loopback.
+  # Image versions are pinned on purpose (an upstream release must not change a hub unasked). To bump:
+  # change the tags below (chirpstack and chirpstack-rest-api move together), run the hub tests.
   lora-pkt-fwd:
     build: { context: ., dockerfile: sx1302-pkt-fwd.Dockerfile }
     image: microscale-sx1302-pkt-fwd:2.1.0
@@ -156,7 +160,7 @@ services:
       - ./config/lorawan/sx1302:/etc/lora:ro
 
   chirpstack-gateway-bridge:
-    image: chirpstack/chirpstack-gateway-bridge:4
+    image: chirpstack/chirpstack-gateway-bridge:4.1.2
     profiles: [lorawan, lorawan-cloud]
     network_mode: host
     restart: unless-stopped
@@ -170,7 +174,7 @@ services:
       - ./config/lorawan/chirpstack-gateway-bridge:/etc/chirpstack-gateway-bridge:ro
 
   chirpstack-postgres:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine
     profiles: [lorawan]
     network_mode: host
     restart: unless-stopped
@@ -185,7 +189,7 @@ services:
       - chirpstack-pg:/var/lib/postgresql/data
 
   chirpstack-redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine
     profiles: [lorawan]
     network_mode: host
     restart: unless-stopped
@@ -194,7 +198,7 @@ services:
       - chirpstack-redis:/data
 
   chirpstack:
-    image: chirpstack/chirpstack:4
+    image: chirpstack/chirpstack:4.20.2
     profiles: [lorawan]
     network_mode: host
     restart: unless-stopped
@@ -207,7 +211,7 @@ services:
 
   # ChirpStack's REST API (127.0.0.1:8090), for `chirpstack_bridge.py ... add-device`
   chirpstack-rest-api:
-    image: chirpstack/chirpstack-rest-api:4
+    image: chirpstack/chirpstack-rest-api:4.20.2
     profiles: [lorawan]
     network_mode: host
     restart: unless-stopped

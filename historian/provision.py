@@ -20,6 +20,9 @@ The hub registers each child, and its token then covers its own topics and every
     DELETE /hub/children/{child}        (hub's broker JWT) drop a child (left the network)
     GET    /hubs/{site}/{hub}/children  (PROVISION_TOKEN) the owner's view
     DELETE /hubs/{site}/{hub}/children/{child}  (PROVISION_TOKEN) the owner removes one
+    PUT    /hub/lan                     (hub's broker JWT) the hub's name, addresses and LAN code
+    GET    /hubs/{site}/lan             (PROVISION_TOKEN) each hub's LAN dashboard, for Forge
+    POST   /hubs/stock/{serial}/reissue (PROVISION_TOKEN) a re-flashed card: a new factory secret
 
 Partner sites (all PROVISION_TOKEN; Forge checks who may act on which site):
 
@@ -105,6 +108,16 @@ CREATE TABLE IF NOT EXISTS hub_stock (
     claimed_at   timestamptz,
     claimed_by   text,
     key_sent_at  timestamptz                -- the hub last collected a key
+);
+-- where each hub's LAN dashboard is, as the hub last said (docs/hub.md "The LAN dashboard")
+CREATE TABLE IF NOT EXISTS hub_lan (
+    site       text NOT NULL,
+    hub        text NOT NULL,
+    host       text,                        -- hub-a2b3c4.local
+    addresses  text[] NOT NULL DEFAULT '{}', -- the hub's IPv4 addresses on the site's network
+    code       text,                        -- the LAN dashboard's code (only works on that network)
+    seen_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (site, hub)
 );
 -- sites a partner sets up for a customer and hands over (docs/hub.md "Partners")
 CREATE TABLE IF NOT EXISTS site_owners (
@@ -571,9 +584,88 @@ def release_hub(serial: str, authorization: str | None = Header(None)):
         cur.execute("UPDATE device_keys SET revoked_at=now() WHERE site=%s AND device=%s AND revoked_at IS NULL",
                     (row["site"], serial))
         cur.execute("DELETE FROM hub_children WHERE site=%s AND hub=%s", (row["site"], serial))
+        cur.execute("DELETE FROM hub_lan WHERE site=%s AND hub=%s", (row["site"], serial))
         cur.execute("UPDATE hub_stock SET site=NULL, claimed_at=NULL, claimed_by=NULL, key_sent_at=NULL "
                     "WHERE serial=%s", (serial,))
     return {"hub": serial, "site": row["site"], "released": True, "connected_until_at_most_s": _ttl()}
+
+
+# --- the LAN dashboard -----------------------------------------------------------------------
+# A hub from the SD image sets itself up with nobody watching, so the dashboard link `hubctl
+# setup` prints is seen by no one. The hub tells the cloud its name, its addresses and the
+# dashboard's code instead, and Forge shows the link to the site's owner and installer. The code
+# opens the dashboard only from the site's own network.
+
+LAN_HOST_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}(\.local)?$")
+IPV4_RE = re.compile(r"^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$")
+
+
+class LanRequest(BaseModel):
+    host: str | None = None
+    addresses: list[str] = []
+    code: str | None = None
+
+
+@router.put("/hub/lan")
+def hub_report_lan(body: LanRequest, authorization: str | None = Header(None)):
+    site, hub = _require_hub(authorization)
+    host = (body.host or "").strip().lower() or None
+    if host and not LAN_HOST_RE.match(host):
+        raise HTTPException(status_code=422, detail="host: a plain hostname or name.local")
+    if host and not host.endswith(".local"):
+        host += ".local"
+    addresses = [a for a in body.addresses if IPV4_RE.match(a or "")][:4]
+    code = (body.code or "").strip() or None
+    if code and not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", code):
+        raise HTTPException(status_code=422, detail="code: letters, digits, - and _ only")
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("INSERT INTO hub_lan (site, hub, host, addresses, code, seen_at) "
+                    "VALUES (%s, %s, %s, %s, %s, now()) ON CONFLICT (site, hub) DO UPDATE "
+                    "SET host=EXCLUDED.host, addresses=EXCLUDED.addresses, code=EXCLUDED.code, seen_at=now()",
+                    (site, hub, host, addresses, code))
+    return {"site": site, "hub": hub, "host": host, "addresses": addresses}
+
+
+@router.get("/hubs/{site}/lan")
+def owner_list_lan(site: str, authorization: str | None = Header(None)):
+    _require_provisioner(authorization)
+    site = _check_id("site", site)
+    ensure_schema()
+    with _conn() as c, c.cursor() as cur:
+        # only hubs that still hold a live key on the site: a released hub's link is gone
+        cur.execute("SELECT l.hub, l.host, l.addresses, l.code, l.seen_at FROM hub_lan l "
+                    "WHERE l.site=%s AND EXISTS (SELECT 1 FROM device_keys k WHERE k.site=l.site "
+                    "AND k.device=l.hub AND k.role='hub' AND k.revoked_at IS NULL) ORDER BY l.hub", (site,))
+        return cur.fetchall()
+
+
+# --- a re-flashed card -----------------------------------------------------------------------
+# Re-flashing a hub's card wipes its factory secret and its key. The site's owner or installer
+# (through Forge, which checks who they are) gets a new factory secret for the same serial: the
+# hub stays on its site with its children and its label's claim code, its old key is revoked,
+# and the new card collects a new key on its first start, as a new hub does.
+
+class ReissueRequest(BaseModel):
+    site: str
+
+
+@router.post("/hubs/stock/{serial}/reissue")
+def reissue_factory(serial: str, body: ReissueRequest, authorization: str | None = Header(None)):
+    _require_provisioner(authorization)
+    serial, site = _check_id("device", serial), _check_id("site", body.site)
+    ensure_schema()
+    secret = "msf_" + secrets.token_urlsafe(32)
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT site FROM hub_stock WHERE serial=%s FOR UPDATE", (serial,))
+        row = cur.fetchone()
+        if not row or row["site"] != site:
+            raise HTTPException(status_code=404, detail=f"no hub {serial} on {site}")
+        cur.execute("UPDATE hub_stock SET secret_hash=%s, key_sent_at=NULL WHERE serial=%s",
+                    (_hash(secret), serial))
+        cur.execute("UPDATE device_keys SET revoked_at=now() WHERE site=%s AND device=%s AND revoked_at IS NULL",
+                    (site, serial))
+        cur.execute("DELETE FROM hub_lan WHERE site=%s AND hub=%s", (site, serial))
+    return {"serial": serial, "site": site, "secret": secret, "connected_until_at_most_s": _ttl()}
 
 
 class CollectRequest(BaseModel):
@@ -786,6 +878,7 @@ def delete_site(site: str, authorization: str | None = Header(None)):
         cur.execute("UPDATE device_keys SET revoked_at=now() WHERE site=%s AND revoked_at IS NULL", (site,))
         keys = cur.rowcount
         cur.execute("DELETE FROM hub_children WHERE site=%s", (site,))
+        cur.execute("DELETE FROM hub_lan WHERE site=%s", (site,))
         cur.execute("UPDATE hub_stock SET site=NULL, claimed_at=NULL, claimed_by=NULL, key_sent_at=NULL "
                     "WHERE site=%s RETURNING serial", (site,))
         hubs = [r["serial"] for r in cur.fetchall()]

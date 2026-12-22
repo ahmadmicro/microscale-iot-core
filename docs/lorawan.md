@@ -108,6 +108,20 @@ deployed:** there is no ChirpStack on the VM yet, and with the internet down a c
 site loses its LoRaWAN readings (they are not queued), which is why ChirpStack on the hub is the
 default where the internet is unreliable.
 
+**Why it cannot be deployed as configured (22 Dec 2026).** The broker's ACL (a JWT per hub or
+device, `historian/provision.py` `hub_acl`) allows a site's credentials only `ms/<site>/…`.
+ChirpStack's gateway topics are `<region prefix>/gateway/<EUI>/event|command/…` and its
+integration events `application/<id>/…`, none under a site, so a hub's gateway bridge and its
+ChirpStack bridge are refused. A wildcard prefix does not help: ChirpStack publishes downlinks
+(the OTAA join-accept among them) to its literal prefix. What it needs, before anything goes on
+the VM: (1) the hub's gateway bridge publishing under `ms/<site>/<hub>/lwgw/…` (its topic
+templates are configurable); (2) on the cloud side, a ChirpStack-side relay (or EMQX topic
+rewrite) mapping each gateway EUI to its site both ways, with gateways registered per site
+through the provisioning API; (3) the site's application events relayed into `ms/<site>/…` by the
+cloud, not read by the hub from ChirpStack's own topics. That is new broker routing on the
+production broker every customer uses, so it waits for a decision and the bench check of the
+on-hub ChirpStack.
+
 ## A partner adds a sensor
 
 1. From the sensor's label or sheet: **DevEUI**, **JoinEUI** (AppEUI on older labels) and the
@@ -182,8 +196,9 @@ secrets file (mode 600), the `lorawan` and `lorawan-cloud` profiles, and the EU8
 - The table's field names are the makers' published decoders as we know them, and the relay
   downlink bytes (LT-22222-L `03 aa bb` on fPort 2, WS52x `08 01/00 FF` on fPort 85) are from the
   makers' manuals. The first of each family on the bench confirms or corrects its row.
-- No image has been pulled or built here (no Docker daemon used): ChirpStack 4, its gateway
-  bridge and REST API, Postgres 16, Redis 7, and the sx1302_hal build. ChirpStack's config keys,
+- No image has been pulled or built here (no Docker daemon used): ChirpStack 4.20.2, its gateway
+  bridge 4.1.2 and REST API 4.20.2, Postgres 16.16, Redis 7.4.12 (all pinned in
+  deploy/hub/docker-compose.yml), and the sx1302_hal build. ChirpStack's config keys,
   the `create-api-key` command and `allow_unknown_gateways` are as ChirpStack v4 documents them;
   the SX1302 config follows the HAL's EU868 reference, and its TX gain table should be checked
   against the HAL's file for the module used.

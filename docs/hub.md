@@ -143,10 +143,27 @@ user, password and SSH in Imager's "Edit settings" when writing the card. Then
 `sudo python3 -m hub.firstboot status` (in `/opt/microscale-hub`) and
 `journalctl -u microscale-hub` show what the boot service did.
 
-**Not solved yet:** the LAN dashboard's link with its code is printed by setup into the journal
-only, so without SSH a partner cannot read it yet (Forge should show it). Re-flashing a hub's card
-wipes its factory secret and its key: the hub has to be released and stocked again, with a new
-label.
+### The LAN dashboard link
+
+Setup prints the dashboard's link with its code into the journal, where nobody sees it on a hub
+from the SD image. So the cloud link also tells the cloud the hub's name (`hub-xxxxxx.local`),
+its address on the site's network and the code (`PUT /hub/lan`, after it logs in, when the address
+changes, and every 6 hours). Forge shows the link on the hub's row in "Your hubs" and on the
+partner's site, to the site's owner and its installer: `http://hub-xxxxxx.local/?token=…` and the
+same by address, for phones that do not resolve `.local`. The code only opens the dashboard from
+the site's own network. A hub that is released, or given a new card, loses its link until it
+reports again.
+
+### A re-flashed card
+
+Re-flashing a hub's card wipes its factory secret and its key. In Forge, the hub's row has
+**New card**: it gives a new `factory.json` for the same hub (`POST /hubs/stock/{serial}/reissue`).
+Put it on the freshly flashed card's boot partition, as at stocking, and start the hub: it
+collects a new key with it, and stays on its site with its serial, its label's claim code and its
+devices. The old card's key is revoked at once (a connected session ends within the token's
+lifetime). What lived only on the old card is gone: Zigbee and Thread devices pair again (their
+networks are made afresh), the LAN dashboard gets a new code, and readings spooled while offline
+are lost.
 
 ## Installing one by hand (the fallback)
 

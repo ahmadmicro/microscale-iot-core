@@ -320,6 +320,9 @@ def write_configs(deploy: Path, cfg: dict, radios: dict[str, dict]) -> dict[str,
         "state_dir": "/data",
         "radios": sorted(radios),
         "dashboard": {"out": "/data/site/dashboard.json", "broker": "/mqtt"},
+        # the cloud link tells the cloud where the LAN dashboard is, so Forge can link to it
+        "lan": {"host": (os.environ.get("HUB_HOSTNAME") or socket.gethostname()) + ".local",
+                "code_file": "/config/secrets/lan.code"},
         "schedules": cfg.get("schedules") or [],
     }
     out["link"] = run / "link.yaml"
